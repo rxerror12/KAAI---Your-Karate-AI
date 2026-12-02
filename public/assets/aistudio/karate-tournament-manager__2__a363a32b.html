@@ -1,0 +1,1466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Karate Tournament Manager — WKF Style</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+<style>
+  :root {
+    --aka: #dc2626;
+    --ao: #2563eb;
+    --gold: #f59e0b;
+  }
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
+  * { font-family: 'Inter', sans-serif; }
+  .tab-active { background: linear-gradient(135deg,#1e3a5f,#2563eb); color:#fff; }
+  .tab-inactive { background:#1e293b; color:#94a3b8; }
+  .tab-inactive:hover { background:#1e3a5f; color:#cbd5e1; }
+  .aka-bg { background: linear-gradient(135deg,#7f1d1d,#991b1b); }
+  .ao-bg  { background: linear-gradient(135deg,#1e3a8a,#1d4ed8); }
+  .bracket-line::after {
+    content:''; position:absolute; right:-20px; top:50%; width:20px;
+    height:2px; background:#334155;
+  }
+  .bracket-connector {
+    border-right:2px solid #334155;
+    border-top:2px solid #334155;
+    border-bottom:2px solid #334155;
+  }
+  .senshu-badge {
+    animation: pulse-senshu 1.5s ease-in-out infinite;
+  }
+  @keyframes pulse-senshu {
+    0%,100%{ box-shadow:0 0 0 0 rgba(251,191,36,0.7); }
+    50%{ box-shadow:0 0 0 8px rgba(251,191,36,0); }
+  }
+  .timer-display {
+    font-variant-numeric: tabular-nums;
+    letter-spacing:0.05em;
+  }
+  .scrollbar-thin::-webkit-scrollbar { width:6px; height:6px; }
+  .scrollbar-thin::-webkit-scrollbar-track { background:#0f172a; }
+  .scrollbar-thin::-webkit-scrollbar-thumb { background:#334155; border-radius:3px; }
+  .grid-input { background:#1e293b; border:1px solid #334155; color:#f1f5f9; border-radius:6px; padding:4px 8px; font-size:13px; width:100%; }
+  .grid-input:focus { outline:none; border-color:#3b82f6; }
+  .btn-primary { background:linear-gradient(135deg,#2563eb,#1d4ed8); color:#fff; border:none; border-radius:8px; padding:10px 20px; font-weight:600; cursor:pointer; transition:all .2s; }
+  .btn-primary:hover { background:linear-gradient(135deg,#1d4ed8,#1e40af); transform:translateY(-1px); box-shadow:0 4px 15px rgba(37,99,235,0.4); }
+  .btn-danger { background:linear-gradient(135deg,#dc2626,#b91c1c); color:#fff; border:none; border-radius:8px; padding:8px 16px; font-weight:600; cursor:pointer; transition:all .2s; }
+  .btn-danger:hover { background:linear-gradient(135deg,#b91c1c,#991b1b); }
+  .btn-success { background:linear-gradient(135deg,#16a34a,#15803d); color:#fff; border:none; border-radius:8px; padding:10px 20px; font-weight:600; cursor:pointer; transition:all .2s; }
+  .btn-success:hover { background:linear-gradient(135deg,#15803d,#166534); transform:translateY(-1px); }
+  .btn-secondary { background:#1e293b; color:#94a3b8; border:1px solid #334155; border-radius:8px; padding:8px 16px; font-weight:500; cursor:pointer; transition:all .2s; }
+  .btn-secondary:hover { background:#334155; color:#e2e8f0; }
+  .card { background:#1e293b; border:1px solid #334155; border-radius:12px; padding:20px; }
+  .modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,0.8); z-index:1000; display:flex; align-items:center; justify-content:center; }
+  .modal-box { background:#0f172a; border:1px solid #334155; border-radius:16px; padding:32px; max-width:520px; width:90%; max-height:90vh; overflow-y:auto; }
+  .score-btn-ippon { background:linear-gradient(135deg,#7c3aed,#6d28d9); }
+  .score-btn-wazaari { background:linear-gradient(135deg,#2563eb,#1d4ed8); }
+  .score-btn-yuko { background:linear-gradient(135deg,#059669,#047857); }
+  .score-btn-ippon:hover,.score-btn-wazaari:hover,.score-btn-yuko:hover { filter:brightness(1.15); transform:scale(1.04); }
+  .penalty-btn { background:#1e293b; border:1px solid #475569; color:#94a3b8; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:600; cursor:pointer; transition:all .2s; }
+  .penalty-btn:hover { border-color:#f59e0b; color:#f59e0b; }
+  .winner-glow { box-shadow:0 0 24px 4px rgba(251,191,36,0.5); border-color:#f59e0b !important; }
+  .bracket-slot { min-width:180px; max-width:200px; }
+  .tag-kata { background:#7c3aed22; color:#a78bfa; border:1px solid #7c3aed44; }
+  .tag-kumite { background:#dc262622; color:#f87171; border:1px solid #dc262644; }
+  .tag-both { background:#f59e0b22; color:#fbbf24; border:1px solid #f59e0b44; }
+  .input-field { background:#0f172a; border:1px solid #334155; color:#f1f5f9; border-radius:8px; padding:8px 12px; font-size:14px; width:100%; transition:border-color .2s; }
+  .input-field:focus { outline:none; border-color:#3b82f6; box-shadow:0 0 0 3px rgba(59,130,246,0.1); }
+  .select-field { background:#0f172a; border:1px solid #334155; color:#f1f5f9; border-radius:8px; padding:8px 12px; font-size:14px; width:100%; }
+  .select-field:focus { outline:none; border-color:#3b82f6; }
+  .label-text { font-size:12px; font-weight:600; color:#64748b; text-transform:uppercase; letter-spacing:0.08em; margin-bottom:4px; }
+  .section-heading { font-size:22px; font-weight:800; color:#f1f5f9; margin-bottom:4px; }
+  .section-subtext { font-size:13px; color:#64748b; margin-bottom:20px; }
+  .toast { position:fixed; top:20px; right:20px; padding:12px 20px; border-radius:10px; font-weight:600; font-size:14px; z-index:9999; transition:all .3s; box-shadow:0 8px 32px rgba(0,0,0,0.4); }
+  .toast-success { background:#16a34a; color:#fff; }
+  .toast-error { background:#dc2626; color:#fff; }
+  .toast-info { background:#2563eb; color:#fff; }
+  @media print {
+    .no-print { display: none !important; }
+    body { background-color: #fff; color: #000; }
+    .card, .bg-slate-900, .bg-slate-950 { background: #fff; border-color: #ccc; }
+    .text-slate-100, .text-slate-200, .text-slate-300, .text-slate-400, .text-white { color: #000 !important; }
+    .text-slate-500, .text-slate-600 { color: #555 !important; }
+    .border-slate-700, .border-slate-800 { border-color: #ccc !important; }
+    .bracket-line::after, .bracket-connector { background: #ccc; border-color: #ccc; }
+    .aka-bg, .ao-bg { background: #eee; border: 1px solid #ccc; }
+    .aka-text { color: #000 !important; }
+    .ao-text { color: #000 !important; }
+    .winner-glow { box-shadow: none; border: 2px solid #000 !important; }
+  }
+</style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+
+<!-- TOAST -->
+<div id="toast" class="toast hidden"></div>
+
+<!-- HEADER -->
+<header class="bg-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between sticky top-0 z-50 no-print">
+  <div class="flex items-center gap-3">
+    <div class="w-10 h-10 rounded-lg flex items-center justify-center" style="background:linear-gradient(135deg,#1e3a5f,#2563eb)">
+      <span class="text-xl">🥋</span>
+    </div>
+    <div>
+      <h1 class="text-lg font-800 font-black text-white tracking-tight">Karate Tournament Manager</h1>
+      <p class="text-xs text-slate-500">WKF-Style · Single-Elimination · Kata & Kumite</p>
+    </div>
+  </div>
+  <div id="header-stats" class="hidden md:flex items-center gap-4 text-sm">
+    <div class="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-lg">
+      <span class="text-blue-400">👤</span>
+      <span class="text-slate-300 font-semibold" id="stat-competitors">0</span>
+      <span class="text-slate-500">Athletes</span>
+    </div>
+    <div class="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-lg">
+      <span class="text-purple-400">🏛️</span>
+      <span class="text-slate-300 font-semibold" id="stat-dojos">0</span>
+      <span class="text-slate-500">Dojos</span>
+    </div>
+    <div class="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-lg">
+      <span class="text-green-400">⚔️</span>
+      <span class="text-slate-300 font-semibold" id="stat-bouts">0</span>
+      <span class="text-slate-500">Bouts</span>
+    </div>
+  </div>
+</header>
+
+<!-- NAV TABS -->
+<nav class="bg-slate-900 border-b border-slate-800 px-4 flex gap-1 overflow-x-auto no-print">
+  <button onclick="setView('dashboard')" id="tab-dashboard" class="tab-active text-xs font-bold px-4 py-3 rounded-t-lg whitespace-nowrap transition-all">📊 Dashboard</button>
+  <button onclick="setView('divisions')" id="tab-divisions" class="tab-inactive text-xs font-bold px-4 py-3 rounded-t-lg whitespace-nowrap transition-all">⚙️ Step 1: Divisions</button>
+  <button onclick="setView('athletes')" id="tab-athletes" class="tab-inactive text-xs font-bold px-4 py-3 rounded-t-lg whitespace-nowrap transition-all">👤 Step 2: Athletes</button>
+  <button onclick="setView('brackets')" id="tab-brackets" class="tab-inactive text-xs font-bold px-4 py-3 rounded-t-lg whitespace-nowrap transition-all">🌳 Step 3: Brackets</button>
+  <button onclick="setView('scoreboard')" id="tab-scoreboard" class="tab-inactive text-xs font-bold px-4 py-3 rounded-t-lg whitespace-nowrap transition-all">📺 Step 4: Scoreboard</button>
+</nav>
+
+<!-- VIEWS -->
+<main class="p-4 md:p-6 max-w-screen-2xl mx-auto">
+
+  <!-- ==================== DASHBOARD ==================== -->
+  <div id="view-dashboard" class="view-panel">
+    <div class="section-heading">Tournament Dashboard</div>
+    <p class="section-subtext">Live overview of your tournament status.</p>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+      <div class="card text-center">
+        <div class="text-4xl font-black text-blue-400" id="dash-athletes">0</div>
+        <div class="text-sm text-slate-400 mt-1 font-semibold">Total Athletes</div>
+      </div>
+      <div class="card text-center">
+        <div class="text-4xl font-black text-purple-400" id="dash-dojos">0</div>
+        <div class="text-sm text-slate-400 mt-1 font-semibold">Unique Dojos</div>
+      </div>
+      <div class="card text-center">
+        <div class="text-4xl font-black text-green-400" id="dash-bouts">0</div>
+        <div class="text-sm text-slate-400 mt-1 font-semibold">Total Bouts</div>
+      </div>
+      <div class="card text-center">
+        <div class="text-4xl font-black text-yellow-400" id="dash-divisions">0</div>
+        <div class="text-sm text-slate-400 mt-1 font-semibold">Active Divisions</div>
+      </div>
+    </div>
+    <div class="grid md:grid-cols-2 gap-6">
+      <div class="card">
+        <h3 class="font-bold text-slate-200 mb-3 flex items-center gap-2">🥋 Kata Divisions</h3>
+        <div id="dash-kata-list" class="space-y-2 text-sm text-slate-400">No brackets generated yet.</div>
+      </div>
+      <div class="card">
+        <h3 class="font-bold text-slate-200 mb-3 flex items-center gap-2">⚔️ Kumite Divisions</h3>
+        <div id="dash-kumite-list" class="space-y-2 text-sm text-slate-400">No brackets generated yet.</div>
+      </div>
+    </div>
+    <div class="card mt-6">
+      <h3 class="font-bold text-slate-200 mb-3">📋 Quick Start Guide</h3>
+      <div class="grid md:grid-cols-4 gap-3 text-sm">
+        <div class="bg-slate-800 rounded-lg p-3 border border-slate-700">
+          <div class="text-blue-400 font-bold mb-1">① Divisions</div>
+          <p class="text-slate-400">Review & customize WKF-style age/weight divisions for Kata & Kumite.</p>
+        </div>
+        <div class="bg-slate-800 rounded-lg p-3 border border-slate-700">
+          <div class="text-purple-400 font-bold mb-1">② Athletes</div>
+          <p class="text-slate-400">Add athletes manually or import from Excel/CSV. Auto-calculates age & division.</p>
+        </div>
+        <div class="bg-slate-800 rounded-lg p-3 border border-slate-700">
+          <div class="text-green-400 font-bold mb-1">③ Brackets</div>
+          <p class="text-slate-400">Generate single-elimination brackets with dojo separation & bye assignment.</p>
+        </div>
+        <div class="bg-slate-800 rounded-lg p-3 border border-slate-700">
+          <div class="text-yellow-400 font-bold mb-1">④ Scoreboard</div>
+          <p class="text-slate-400">Load any bout onto the ringside digital scoreboard for live scoring.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== DIVISIONS ==================== -->
+  <div id="view-divisions" class="view-panel hidden">
+    <div class="section-heading">Division Configuration</div>
+    <p class="section-subtext">Manage Kata and Kumite divisions. Pre-populated with WKF-style categories.</p>
+
+    <!-- KATA DIVISIONS -->
+    <div class="card mb-6">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-bold text-purple-300 text-base flex items-center gap-2">🥋 Kata Divisions</h3>
+        <button class="btn-primary text-xs py-2 px-3" onclick="openAddDivisionModal('kata')">+ Add Kata Division</button>
+      </div>
+      <div class="overflow-x-auto scrollbar-thin">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b border-slate-700">
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Division Name</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Gender</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Min Age</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Max Age</th>
+              <th class="pb-2 text-slate-400 font-semibold">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="kata-divisions-table"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- KUMITE DIVISIONS -->
+    <div class="card">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-bold text-red-300 text-base flex items-center gap-2">⚔️ Kumite Divisions</h3>
+        <button class="btn-primary text-xs py-2 px-3" onclick="openAddDivisionModal('kumite')">+ Add Kumite Division</button>
+      </div>
+      <div class="overflow-x-auto scrollbar-thin">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b border-slate-700">
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Division Name</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Gender</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Min Age</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Max Age</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-4">Weight (kg)</th>
+              <th class="pb-2 text-slate-400 font-semibold">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="kumite-divisions-table"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ATHLETES ==================== -->
+  <div id="view-athletes" class="view-panel hidden">
+    <div class="section-heading">Athlete Intake & Import</div>
+    <p class="section-subtext">Add athletes manually or bulk-import from Excel/CSV. The system auto-places each athlete into the correct division.</p>
+
+    <div class="grid md:grid-cols-2 gap-6 mb-6">
+      <!-- MANUAL FORM -->
+      <div class="card">
+        <h3 class="font-bold text-slate-200 mb-4">➕ Manual Entry</h3>
+        <div class="space-y-3">
+          <div>
+            <div class="label-text">Full Name *</div>
+            <input id="f-name" class="input-field" type="text" placeholder="e.g. Hiroshi Tanaka" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <div class="label-text">Date of Birth *</div>
+              <input id="f-dob" class="input-field" type="date" />
+            </div>
+            <div>
+              <div class="label-text">Gender *</div>
+              <select id="f-gender" class="select-field">
+                <option value="Male">Male</option>
+                <option value="Female">Female</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <div class="label-text">Weight (kg) *</div>
+              <input id="f-weight" class="input-field" type="number" placeholder="e.g. 67.5" step="0.1" min="20" max="200" />
+            </div>
+            <div>
+              <div class="label-text">Dojo / Club *</div>
+              <input id="f-dojo" class="input-field" type="text" placeholder="e.g. Shotokan Osaka" />
+            </div>
+          </div>
+          <div>
+            <div class="label-text">Discipline *</div>
+            <select id="f-discipline" class="select-field">
+              <option value="Kata">Kata</option>
+              <option value="Kumite">Kumite</option>
+              <option value="Both">Both (Kata + Kumite)</option>
+            </select>
+          </div>
+          <button class="btn-success w-full mt-2" onclick="addAthleteManual()">Add Athlete</button>
+        </div>
+      </div>
+
+      <!-- CSV/EXCEL IMPORT -->
+      <div class="card">
+        <h3 class="font-bold text-slate-200 mb-2">📂 Import from Excel / CSV</h3>
+        <p class="text-xs text-slate-500 mb-4">Required columns: <code class="bg-slate-800 px-1 rounded">Name</code>, <code class="bg-slate-800 px-1 rounded">DOB</code>, <code class="bg-slate-800 px-1 rounded">Weight</code>, <code class="bg-slate-800 px-1 rounded">Gender</code>, <code class="bg-slate-800 px-1 rounded">Dojo</code>, <code class="bg-slate-800 px-1 rounded">Discipline</code></p>
+        <div id="drop-zone" class="border-2 border-dashed border-slate-600 rounded-xl p-8 text-center cursor-pointer hover:border-blue-500 transition-colors" onclick="document.getElementById('file-input').click()" ondragover="event.preventDefault();this.style.borderColor='#3b82f6'" ondragleave="this.style.borderColor=''" ondrop="handleFileDrop(event)">
+          <div class="text-4xl mb-3">📊</div>
+          <p class="text-slate-400 text-sm">Click or drag & drop your <strong class="text-slate-300">.xlsx</strong> or <strong class="text-slate-300">.csv</strong> file here</p>
+          <input id="file-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="handleFileUpload(event)" />
+        </div>
+        <div id="import-errors" class="hidden mt-4 bg-red-950 border border-red-800 rounded-lg p-3 text-xs text-red-300 space-y-1 max-h-32 overflow-y-auto scrollbar-thin"></div>
+        <div class="mt-4 bg-slate-800 rounded-lg p-3 text-xs text-slate-500">
+          <div class="font-bold text-slate-400 mb-1">📋 CSV Template:</div>
+          <code>Name,DOB,Weight,Gender,Dojo,Discipline<br>Hiroshi Tanaka,2005-03-15,67,Male,Shotokan Osaka,Both</code>
+          <button class="btn-secondary text-xs mt-2 py-1 px-3 w-full" onclick="downloadCSVTemplate()">⬇ Download CSV Template</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ATHLETE TABLE -->
+    <div class="card">
+      <div class="flex items-center justify-between mb-4 flex-wrap gap-3">
+        <h3 class="font-bold text-slate-200">🏅 Registered Athletes (<span id="athlete-count">0</span>)</h3>
+        <div class="flex gap-2 flex-wrap">
+          <input id="athlete-search" class="input-field text-sm py-2 w-52" type="text" placeholder="🔍 Search name or dojo..." oninput="renderAthleteTable()" />
+          <button class="btn-danger text-xs py-2 px-3" onclick="clearAllAthletes()">Clear All</button>
+        </div>
+      </div>
+      <div class="overflow-x-auto scrollbar-thin">
+        <table class="w-full text-xs">
+          <thead>
+            <tr class="text-left border-b border-slate-700">
+              <th class="pb-2 text-slate-400 font-semibold pr-3">#</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Name</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Age</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Gender</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Weight</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Dojo</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Discipline</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Kata Division</th>
+              <th class="pb-2 text-slate-400 font-semibold pr-3">Kumite Division</th>
+              <th class="pb-2 text-slate-400 font-semibold">Del</th>
+            </tr>
+          </thead>
+          <tbody id="athlete-table-body" class="divide-y divide-slate-800"></tbody>
+        </table>
+        <div id="athlete-empty" class="text-center py-12 text-slate-600">
+          <div class="text-4xl mb-2">👤</div>
+          <p>No athletes registered yet. Add manually or import from Excel/CSV.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== BRACKETS ==================== -->
+  <div id="view-brackets" class="view-panel hidden">
+    <div class="flex items-center justify-between flex-wrap gap-3 mb-6 no-print">
+      <div>
+        <div class="section-heading">Bracket & Bout Generation</div>
+        <p class="section-subtext">Generate single-elimination brackets with dojo separation.</p>
+      </div>
+      <div class="flex gap-3 flex-wrap">
+        <button class="btn-primary px-6 py-3 text-sm" onclick="generateAllBrackets()">⚡ Generate Brackets</button>
+        <button class="btn-secondary text-sm" onclick="exportBoutCSV()">⬇ Export Bouts CSV</button>
+        <button class="btn-secondary text-sm" onclick="window.print()">🖨 Print Brackets</button>
+      </div>
+    </div>
+
+    <!-- BRACKET FILTER -->
+    <div class="flex gap-3 mb-4 flex-wrap no-print">
+      <button onclick="filterBrackets('all')" id="bf-all" class="btn-primary text-xs py-2 px-4">All</button>
+      <button onclick="filterBrackets('kata')" id="bf-kata" class="btn-secondary text-xs py-2 px-4">🥋 Kata Only</button>
+      <button onclick="filterBrackets('kumite')" id="bf-kumite" class="btn-secondary text-xs py-2 px-4">⚔️ Kumite Only</button>
+    </div>
+
+    <div id="brackets-container" class="space-y-8"></div>
+    <div id="brackets-empty" class="card text-center py-16 text-slate-600">
+      <div class="text-5xl mb-3">🌳</div>
+      <p class="text-lg font-bold text-slate-500">No brackets generated yet</p>
+      <p class="text-sm mt-1">Add athletes and click "Generate Brackets" to build the tournament tree.</p>
+    </div>
+  </div>
+
+  <!-- ==================== SCOREBOARD ==================== -->
+  <div id="view-scoreboard" class="view-panel hidden">
+    <div class="section-heading">Digital Tatami Scoreboard</div>
+    <p class="section-subtext">Select a generated bout to load it into the live ringside scoring console.</p>
+
+    <div class="grid md:grid-cols-3 gap-6">
+      <!-- BOUT SELECTOR -->
+      <div class="card md:col-span-1">
+        <h3 class="font-bold text-slate-200 mb-3">📋 Select Bout</h3>
+        <input id="bout-search" class="input-field text-sm mb-3" type="text" placeholder="🔍 Filter bouts..." oninput="renderBoutSelector()" />
+        <div id="bout-selector-list" class="space-y-1 max-h-96 overflow-y-auto scrollbar-thin pr-1"></div>
+        <div id="bout-selector-empty" class="text-center py-8 text-slate-600 text-sm">Generate brackets first.</div>
+      </div>
+
+      <!-- SCOREBOARD PANEL -->
+      <div class="md:col-span-2" id="scoreboard-panel">
+        <div class="card text-center py-16 text-slate-600">
+          <div class="text-5xl mb-3">📺</div>
+          <p class="font-bold text-slate-500">No bout loaded</p>
+          <p class="text-sm mt-1">Select a bout from the left panel.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<!-- ==================== MODALS ==================== -->
+
+<!-- ADD DIVISION MODAL -->
+<div id="modal-division" class="modal-overlay hidden">
+  <div class="modal-box">
+    <h2 class="text-lg font-bold text-white mb-4" id="modal-div-title">Add Division</h2>
+    <input type="hidden" id="modal-div-type" />
+    <input type="hidden" id="modal-div-id" />
+    <div class="space-y-3">
+      <div>
+        <div class="label-text">Division Name *</div>
+        <input id="md-name" class="input-field" type="text" placeholder="e.g. Cadet Male Kumite -57kg" />
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <div class="label-text">Gender *</div>
+          <select id="md-gender" class="select-field">
+            <option>Male</option><option>Female</option>
+          </select>
+        </div>
+        <div>
+          <div class="label-text">Min Age *</div>
+          <input id="md-minage" class="input-field" type="number" min="0" max="100" />
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <div class="label-text">Max Age *</div>
+          <input id="md-maxage" class="input-field" type="number" min="0" max="100" />
+        </div>
+        <div id="md-weight-wrap">
+          <div class="label-text">Max Weight (kg) *</div>
+          <input id="md-weight" class="input-field" type="number" placeholder="0 = Open" min="0" />
+        </div>
+      </div>
+    </div>
+    <div class="flex gap-3 mt-5">
+      <button class="btn-primary flex-1" onclick="saveDivision()">Save</button>
+      <button class="btn-secondary flex-1" onclick="closeModal('modal-division')">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- KATA SCORE MODAL -->
+<div id="modal-kata-score" class="modal-overlay hidden">
+  <div class="modal-box" style="max-width:600px">
+    <h2 class="text-lg font-bold text-white mb-1" id="ks-title">Kata Judging Panel</h2>
+    <p class="text-xs text-slate-500 mb-4" id="ks-subtitle"></p>
+    <div class="grid grid-cols-2 gap-6" id="ks-panels"></div>
+    <p class="text-xs text-slate-600 mt-3">Enter scores from each judge (0–10). System averages and determines winner by highest total.</p>
+    <div class="flex gap-3 mt-5">
+      <button class="btn-success flex-1" onclick="saveKataScore()">🏆 Determine Winner & Advance</button>
+      <button class="btn-secondary flex-1" onclick="closeModal('modal-kata-score')">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ============================================================
+//  STATE
+// ============================================================
+const state = {
+  athletes: [],
+  kataDivisions: [],
+  kumiteDivisions: [],
+  brackets: [],   // { id, discipline, divisionName, rounds[], format }
+  activeBoutId: null,
+  timerInterval: null,
+  timerRunning: false,
+  timerSeconds: 120,
+  timerDuration: 120,
+  activeKataBoutId: null,
+  boutCounter: 1,
+  bracketFilter: 'all',
+};
+
+// ============================================================
+//  WKF DEFAULT DIVISIONS
+// ============================================================
+function loadDefaultDivisions() {
+  // Intentionally left empty — no divisions are pre-loaded.
+  // Use Step 1: Divisions to add your own kata/kumite divisions.
+  state.kataDivisions = [];
+  state.kumiteDivisions = [];
+}
+
+// ============================================================
+//  UTILITY FUNCTIONS
+// ============================================================
+function uid() { return '_' + Math.random().toString(36).substr(2,9); }
+
+function calcAge(dobStr) {
+  if (!dobStr) return null;
+  const dob = new Date(dobStr);
+  if (isNaN(dob)) return null;
+  const today = new Date();
+  let age = today.getFullYear() - dob.getFullYear();
+  const m = today.getMonth() - dob.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) age--;
+  return age;
+}
+
+function assignKataDivision(athlete) {
+  const age = calcAge(athlete.dob);
+  if (age === null) return 'Unknown';
+  const div = state.kataDivisions.find(d =>
+    d.gender === athlete.gender &&
+    age >= d.minAge && age <= d.maxAge
+  );
+  return div ? div.name : 'No Division';
+}
+
+function assignKumiteDivision(athlete) {
+  const age = calcAge(athlete.dob);
+  const w = parseFloat(athlete.weight);
+  if (age === null || isNaN(w)) return 'Unknown';
+  // Sort divisions by maxWeight ascending (0 = open = last)
+  const candidates = state.kumiteDivisions.filter(d =>
+    d.gender === athlete.gender &&
+    age >= d.minAge && age <= d.maxAge
+  ).sort((a,b) => {
+    const aw = a.maxWeight === 0 ? Infinity : a.maxWeight;
+    const bw = b.maxWeight === 0 ? Infinity : b.maxWeight;
+    return aw - bw;
+  });
+  const div = candidates.find(d => d.maxWeight === 0 || w <= d.maxWeight);
+  return div ? div.name : 'No Division';
+}
+
+function showToast(msg, type='info') {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = `toast toast-${type}`;
+  t.classList.remove('hidden');
+  setTimeout(()=>t.classList.add('hidden'), 3500);
+}
+
+function parseDateFlexible(val) {
+  if (!val) return null;
+  // Excel serial number
+  if (typeof val === 'number') {
+    const d = new Date(Math.round((val - 25569)*86400*1000));
+    if (!isNaN(d)) return d.toISOString().split('T')[0];
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  // Try ISO, MM/DD/YYYY, DD/MM/YYYY, DD.MM.YYYY
+  const fmts = [
+    /^(\d{4})-(\d{1,2})-(\d{1,2})$/,   // YYYY-MM-DD
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/,  // MM/DD/YYYY
+    /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/,  // DD.MM.YYYY
+  ];
+  for (const r of fmts) {
+    const m = s.match(r);
+    if (m) {
+      let y,mo,da;
+      if (r === fmts[0]) { y=m[1];mo=m[2];da=m[3]; }
+      else { da=m[1];mo=m[2];y=m[3]; }
+      const d = new Date(`${y}-${String(mo).padStart(2,'0')}-${String(da).padStart(2,'0')}`);
+      if (!isNaN(d)) return d.toISOString().split('T')[0];
+    }
+  }
+  const d = new Date(s);
+  if (!isNaN(d)) return d.toISOString().split('T')[0];
+  return null;
+}
+
+function shuffle(a) {
+  const arr = a.slice();
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+// ============================================================
+//  VIEW ROUTING
+// ============================================================
+function setView(v) {
+  document.querySelectorAll('.view-panel').forEach(p=>p.classList.add('hidden'));
+  document.querySelectorAll('[id^="tab-"]').forEach(t=>{ t.className='tab-inactive text-xs font-bold px-4 py-3 rounded-t-lg whitespace-nowrap transition-all'; });
+  document.getElementById('view-'+v).classList.remove('hidden');
+  document.getElementById('tab-'+v).className='tab-active text-xs font-bold px-4 py-3 rounded-t-lg whitespace-nowrap transition-all';
+  if(v==='divisions') renderDivisionTables();
+  if(v==='athletes') renderAthleteTable();
+  if(v==='brackets') renderBracketsView();
+  if(v==='scoreboard') { renderBoutSelector(); }
+  if(v==='dashboard') updateDashboard();
+}
+
+// ============================================================
+//  DASHBOARD
+// ============================================================
+function updateDashboard() {
+  const a = state.athletes.length;
+  const d = new Set(state.athletes.map(x=>x.dojo)).size;
+  let b = 0;
+  state.brackets.forEach(br => { br.rounds.forEach(r=>r.forEach(bout=>{ if(!bout.isBye) b++; })); });
+  document.getElementById('dash-athletes').textContent = a;
+  document.getElementById('dash-dojos').textContent = d;
+  document.getElementById('dash-bouts').textContent = b;
+  document.getElementById('dash-divisions').textContent = state.brackets.length;
+  document.getElementById('stat-competitors').textContent = a;
+  document.getElementById('stat-dojos').textContent = d;
+  document.getElementById('stat-bouts').textContent = b;
+  document.getElementById('header-stats').classList.remove('hidden');
+
+  // Kata list
+  const kataDiv = document.getElementById('dash-kata-list');
+  const kumiteDiv = document.getElementById('dash-kumite-list');
+  const kataBrackets = state.brackets.filter(b=>b.discipline==='kata');
+  const kumiteBrackets = state.brackets.filter(b=>b.discipline==='kumite');
+  if(kataBrackets.length) {
+    kataDiv.innerHTML = kataBrackets.map(br=>`
+      <div class="flex justify-between items-center bg-slate-800 px-3 py-2 rounded-lg">
+        <span class="text-slate-300 font-semibold">${br.divisionName}</span>
+        <span class="text-purple-400 text-xs">${br.athleteCount} athletes · ${br.boutCount} bouts</span>
+      </div>`).join('');
+  } else { kataDiv.innerHTML='<p class="text-slate-600 text-sm">Generate brackets to see division summary.</p>'; }
+  if(kumiteBrackets.length) {
+    kumiteDiv.innerHTML = kumiteBrackets.map(br=>`
+      <div class="flex justify-between items-center bg-slate-800 px-3 py-2 rounded-lg">
+        <span class="text-slate-300 font-semibold">${br.divisionName}</span>
+        <span class="text-red-400 text-xs">${br.athleteCount} athletes · ${br.boutCount} bouts</span>
+      </div>`).join('');
+  } else { kumiteDiv.innerHTML='<p class="text-slate-600 text-sm">Generate brackets to see division summary.</p>'; }
+}
+
+// ============================================================
+//  DIVISIONS RENDER
+// ============================================================
+function renderDivisionTables() {
+  // KATA
+  const ktb = document.getElementById('kata-divisions-table');
+  ktb.innerHTML = state.kataDivisions.map(d=>`
+    <tr class="border-b border-slate-800 hover:bg-slate-800/30 transition-colors">
+      <td class="py-2 pr-4 text-slate-200 font-semibold text-xs">${d.name}</td>
+      <td class="py-2 pr-4 text-xs"><span class="px-2 py-0.5 rounded text-xs ${d.gender==='Male'?'bg-blue-900 text-blue-300':'bg-pink-900 text-pink-300'}">${d.gender}</span></td>
+      <td class="py-2 pr-4 text-slate-400 text-xs">${d.minAge}</td>
+      <td class="py-2 pr-4 text-slate-400 text-xs">${d.maxAge===999?'∞':d.maxAge}</td>
+      <td class="py-2">
+        <button onclick="openEditDivisionModal('kata','${d.id}')" class="text-blue-400 hover:text-blue-300 text-xs mr-2">✏️</button>
+        <button onclick="deleteDivision('kata','${d.id}')" class="text-red-400 hover:text-red-300 text-xs">🗑</button>
+      </td>
+    </tr>`).join('');
+
+  // KUMITE
+  const kub = document.getElementById('kumite-divisions-table');
+  kub.innerHTML = state.kumiteDivisions.map(d=>`
+    <tr class="border-b border-slate-800 hover:bg-slate-800/30 transition-colors">
+      <td class="py-2 pr-4 text-slate-200 font-semibold text-xs">${d.name}</td>
+      <td class="py-2 pr-4 text-xs"><span class="px-2 py-0.5 rounded text-xs ${d.gender==='Male'?'bg-blue-900 text-blue-300':'bg-pink-900 text-pink-300'}">${d.gender}</span></td>
+      <td class="py-2 pr-4 text-slate-400 text-xs">${d.minAge}</td>
+      <td class="py-2 pr-4 text-slate-400 text-xs">${d.maxAge===999?'∞':d.maxAge}</td>
+      <td class="py-2 pr-4 text-slate-400 text-xs">${d.maxWeight===0?'Open (no limit)':'-'+d.maxWeight+'kg'}</td>
+      <td class="py-2">
+        <button onclick="openEditDivisionModal('kumite','${d.id}')" class="text-blue-400 hover:text-blue-300 text-xs mr-2">✏️</button>
+        <button onclick="deleteDivision('kumite','${d.id}')" class="text-red-400 hover:text-red-300 text-xs">🗑</button>
+      </td>
+    </tr>`).join('');
+}
+
+// ============================================================
+//  DIVISION MODAL
+// ============================================================
+function openAddDivisionModal(type) {
+  document.getElementById('modal-div-title').textContent = `Add ${type==='kata'?'Kata':'Kumite'} Division`;
+  document.getElementById('modal-div-type').value = type;
+  document.getElementById('modal-div-id').value = '';
+  document.getElementById('md-name').value='';
+  document.getElementById('md-gender').value='Male';
+  document.getElementById('md-minage').value='';
+  document.getElementById('md-maxage').value='';
+  document.getElementById('md-weight').value='';
+  document.getElementById('md-weight-wrap').style.display = type==='kumite'?'block':'none';
+  document.getElementById('modal-division').classList.remove('hidden');
+}
+
+function openEditDivisionModal(type, id) {
+  const list = type==='kata'?state.kataDivisions:state.kumiteDivisions;
+  const d = list.find(x=>x.id===id);
+  if(!d) return;
+  document.getElementById('modal-div-title').textContent = `Edit ${type==='kata'?'Kata':'Kumite'} Division`;
+  document.getElementById('modal-div-type').value = type;
+  document.getElementById('modal-div-id').value = id;
+  document.getElementById('md-name').value = d.name;
+  document.getElementById('md-gender').value = d.gender;
+  document.getElementById('md-minage').value = d.minAge;
+  document.getElementById('md-maxage').value = d.maxAge===999?'999':d.maxAge;
+  document.getElementById('md-weight').value = d.maxWeight||'';
+  document.getElementById('md-weight-wrap').style.display = type==='kumite'?'block':'none';
+  document.getElementById('modal-division').classList.remove('hidden');
+}
+
+function saveDivision() {
+  const type = document.getElementById('modal-div-type').value;
+  const id = document.getElementById('modal-div-id').value;
+  const name = document.getElementById('md-name').value.trim();
+  const gender = document.getElementById('md-gender').value;
+  const minAge = parseInt(document.getElementById('md-minage').value);
+  const maxAge = parseInt(document.getElementById('md-maxage').value);
+  if(!name||isNaN(minAge)||isNaN(maxAge)) { showToast('Please fill all required fields','error'); return; }
+  const obj = {id: id||uid(), name, gender, minAge, maxAge};
+  if(type==='kumite') { obj.maxWeight = parseFloat(document.getElementById('md-weight').value)||0; }
+  const list = type==='kata'?state.kataDivisions:state.kumiteDivisions;
+  const idx = list.findIndex(x=>x.id===obj.id);
+  if(idx>=0) list[idx]=obj; else list.push(obj);
+  closeModal('modal-division');
+  renderDivisionTables();
+  showToast('Division saved','success');
+}
+
+function deleteDivision(type,id) {
+  if(!confirm('Delete this division?')) return;
+  if(type==='kata') state.kataDivisions = state.kataDivisions.filter(d=>d.id!==id);
+  else state.kumiteDivisions = state.kumiteDivisions.filter(d=>d.id!==id);
+  renderDivisionTables();
+  showToast('Division deleted','info');
+}
+
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+// ============================================================
+//  ATHLETE MANAGEMENT
+// ============================================================
+function addAthleteManual() {
+  const name = document.getElementById('f-name').value.trim();
+  const dob = document.getElementById('f-dob').value;
+  const gender = document.getElementById('f-gender').value;
+  const weight = parseFloat(document.getElementById('f-weight').value);
+  const dojo = document.getElementById('f-dojo').value.trim();
+  const discipline = document.getElementById('f-discipline').value;
+  if(!name||!dob||!gender||isNaN(weight)||!dojo) { showToast('Please fill all required fields','error'); return; }
+  const age = calcAge(dob);
+  if(age===null||age<0) { showToast('Invalid date of birth','error'); return; }
+  const athlete = {id:uid(), name, dob, gender, weight, dojo, discipline};
+  athlete.kataDivision = (discipline==='Kumite')?'—':assignKataDivision(athlete);
+  athlete.kumiteDivision = (discipline==='Kata')?'—':assignKumiteDivision(athlete);
+  state.athletes.push(athlete);
+  renderAthleteTable();
+  // clear form
+  document.getElementById('f-name').value='';
+  document.getElementById('f-dob').value='';
+  document.getElementById('f-weight').value='';
+  document.getElementById('f-dojo').value='';
+  showToast(`${name} added (Age: ${age})`, 'success');
+  updateDashboard();
+}
+
+function deleteAthlete(id) {
+  state.athletes = state.athletes.filter(a=>a.id!==id);
+  renderAthleteTable();
+  updateDashboard();
+}
+
+function clearAllAthletes() {
+  if(!confirm('Remove all athletes? This will also clear all brackets.')) return;
+  state.athletes=[];
+  state.brackets=[];
+  state.boutCounter=1;
+  renderAthleteTable();
+  updateDashboard();
+  showToast('All athletes cleared','info');
+}
+
+function renderAthleteTable() {
+  const q = (document.getElementById('athlete-search').value||'').toLowerCase();
+  const tbody = document.getElementById('athlete-table-body');
+  const empty = document.getElementById('athlete-empty');
+  const filtered = state.athletes.filter(a=>
+    a.name.toLowerCase().includes(q)||a.dojo.toLowerCase().includes(q)
+  );
+  document.getElementById('athlete-count').textContent = state.athletes.length;
+  if(!filtered.length) {
+    tbody.innerHTML='';
+    empty.style.display='block';
+    return;
+  }
+  empty.style.display='none';
+  tbody.innerHTML = filtered.map((a,i)=>{
+    const age = calcAge(a.dob) ?? '?';
+    const discTag = a.discipline==='Kata'
+      ? `<span class="tag-kata px-2 py-0.5 rounded text-xs font-semibold">Kata</span>`
+      : a.discipline==='Kumite'
+      ? `<span class="tag-kumite px-2 py-0.5 rounded text-xs font-semibold">Kumite</span>`
+      : `<span class="tag-both px-2 py-0.5 rounded text-xs font-semibold">Both</span>`;
+    return `<tr class="hover:bg-slate-800/40 transition-colors">
+      <td class="py-2 pr-3 text-slate-500">${i+1}</td>
+      <td class="py-2 pr-3 font-semibold text-slate-200">${a.name}</td>
+      <td class="py-2 pr-3 text-slate-300">${age}</td>
+      <td class="py-2 pr-3 text-slate-400">${a.gender}</td>
+      <td class="py-2 pr-3 text-slate-300">${a.weight} kg</td>
+      <td class="py-2 pr-3 text-slate-400">${a.dojo}</td>
+      <td class="py-2 pr-3">${discTag}</td>
+      <td class="py-2 pr-3 text-slate-500">${a.kataDivision}</td>
+      <td class="py-2 pr-3 text-slate-500">${a.kumiteDivision}</td>
+      <td class="py-2"><button onclick="deleteAthlete('${a.id}')" class="text-red-500 hover:text-red-400 text-xs">🗑</button></td>
+    </tr>`;
+  }).join('');
+}
+
+// ============================================================
+//  FILE IMPORT
+// ============================================================
+function handleFileDrop(e) {
+  e.preventDefault();
+  e.target.style.borderColor='';
+  const file = e.dataTransfer.files[0];
+  if(file) processFile(file);
+}
+function handleFileUpload(e) {
+  const file = e.target.files[0];
+  if(file) processFile(file);
+}
+function processFile(file) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const data = new Uint8Array(e.target.result);
+      const workbook = XLSX.read(data, {type:'array', cellDates:true});
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(sheet, {defval:''});
+      let addedCount = 0;
+      let errors = [];
+      rows.forEach((row, i) => {
+        const norm = {};
+        Object.keys(row).forEach(k => norm[k.trim().toLowerCase()] = row[k]);
+        const name = (norm['name'] || '').toString().trim();
+        const dobRaw = norm['dob'] || norm['date of birth'] || norm['birthdate'];
+        const weight = parseFloat(norm['weight']) || null;
+        const genderRaw = (norm['gender']||'').toString().trim();
+        const dojo = (norm['dojo/club']||norm['dojo']||norm['club']||'').toString().trim();
+        const disciplineRaw = (norm['discipline']||'').toString().trim();
+
+        if (!name) { errors.push(`Row ${i+2}: Missing name.`); return; }
+        const dob = parseDateFlexible(dobRaw);
+        if (!dob) { errors.push(`Row ${i+2} (${name}): Invalid date of birth "${dobRaw}".`); return; }
+        if (!weight) { errors.push(`Row ${i+2} (${name}): Missing weight.`); return; }
+        if (!dojo) { errors.push(`Row ${i+2} (${name}): Missing dojo.`); return; }
+
+        let gender;
+        if (/^m/i.test(genderRaw)) gender = 'Male';
+        else if (/^f/i.test(genderRaw)) gender = 'Female';
+        else { errors.push(`Row ${i+2} (${name}): Invalid gender "${genderRaw}".`); return; }
+
+        let discipline;
+        if (/^b/i.test(disciplineRaw)) discipline = 'Both';
+        else if (/^ka/i.test(disciplineRaw)) discipline = 'Kata';
+        else if (/^ku/i.test(disciplineRaw)) discipline = 'Kumite';
+        else { errors.push(`Row ${i+2} (${name}): Invalid discipline "${disciplineRaw}".`); return; }
+
+        const athlete = {id:uid(), name, dob, gender, weight, dojo, discipline};
+        athlete.kataDivision = (discipline==='Kumite')?'—':assignKataDivision(athlete);
+        athlete.kumiteDivision = (discipline==='Kata')?'—':assignKumiteDivision(athlete);
+        state.athletes.push(athlete);
+        addedCount++;
+      });
+
+      const errDiv = document.getElementById('import-errors');
+      if(errors.length) {
+        errDiv.innerHTML = errors.map(e=>`<div>${e}</div>`).join('');
+        errDiv.classList.remove('hidden');
+        showToast(`${errors.length} rows had errors during import.`, 'error');
+      } else {
+        errDiv.classList.add('hidden');
+        showToast(`Successfully imported ${addedCount} athletes.`, 'success');
+      }
+      renderAthleteTable();
+      updateDashboard();
+    } catch (err) {
+      showToast('Error parsing file. Ensure it is a valid .xlsx or .csv file.', 'error');
+      console.error(err);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function downloadCSVTemplate() {
+  const csv = 'Name,DOB,Weight,Gender,Dojo,Discipline\nHiroshi Tanaka,2005-03-15,67,Male,Shotokan Osaka,Both\n';
+  const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'athlete_template.csv';
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+// ============================================================
+//  BRACKET GENERATION
+// ============================================================
+function dojoSeparate(athletes) {
+  const shuffled = shuffle(athletes);
+  const dojoGroups = {};
+  shuffled.forEach(a => (dojoGroups[a.dojo] ||= []).push(a));
+  const sortedGroups = Object.values(dojoGroups).sort((a,b) => b.length - a.length);
+  const result = [];
+  let i = 0;
+  while (result.length < athletes.length) {
+    sortedGroups.forEach(g => {
+      if (g[i]) result.push(g[i]);
+    });
+    i++;
+  }
+  return result;
+}
+
+function generateAllBrackets() {
+  state.brackets = [];
+  state.boutCounter = 1;
+  const divisions = {};
+  // Group athletes by division
+  state.athletes.forEach(a => {
+    if (a.discipline === 'Kata' || a.discipline === 'Both') {
+      if (a.kataDivision !== 'No Division' && a.kataDivision !== 'Unknown') {
+        const key = `kata|${a.kataDivision}`;
+        (divisions[key] ||= []).push(a);
+      }
+    }
+    if (a.discipline === 'Kumite' || a.discipline === 'Both') {
+      if (a.kumiteDivision !== 'No Division' && a.kumiteDivision !== 'Unknown') {
+        const key = `kumite|${a.kumiteDivision}`;
+        (divisions[key] ||= []).push(a);
+      }
+    }
+  });
+
+  for (const key in divisions) {
+    const athletes = divisions[key];
+    if (athletes.length < 2) continue; // Skip divisions with < 2 athletes
+
+    const [discipline, divisionName] = key.split('|');
+    const bracketSize = Math.pow(2, Math.ceil(Math.log2(athletes.length)));
+    const byes = bracketSize - athletes.length;
+
+    const seededAthletes = dojoSeparate(athletes);
+
+    const bracket = {
+      id: uid(),
+      discipline,
+      divisionName,
+      athleteCount: athletes.length,
+      boutCount: 0,
+      rounds: [],
+      champion: null
+    };
+
+    // Round 1
+    const round1 = [];
+    let athleteIdx = 0;
+    for (let i = 0; i < bracketSize / 2; i++) {
+      const bout = { id: uid(), round: 1, number: state.boutCounter++, aka: null, ao: null, winner: null, isBye: false };
+      if (i < byes) {
+        bout.aka = seededAthletes[athleteIdx++];
+        bout.ao = { name: 'BYE' };
+        bout.winner = bout.aka;
+        bout.isBye = true;
+      } else {
+        bout.aka = seededAthletes[athleteIdx++];
+        bout.ao = seededAthletes[athleteIdx++];
+      }
+      round1.push(bout);
+      if (!bout.isBye) bracket.boutCount++;
+    }
+    bracket.rounds.push(round1);
+
+    // Subsequent rounds
+    let lastRoundSize = bracketSize / 2;
+    while (lastRoundSize > 1) {
+      const nextRoundSize = lastRoundSize / 2;
+      const nextRound = [];
+      for (let i = 0; i < nextRoundSize; i++) {
+        const bout = { id: uid(), round: bracket.rounds.length + 1, number: state.boutCounter++, aka: null, ao: null, winner: null, isBye: false };
+        nextRound.push(bout);
+        bracket.boutCount++;
+      }
+      bracket.rounds.push(nextRound);
+      lastRoundSize = nextRoundSize;
+    }
+
+    // Auto-advance any Round 1 bye winners into Round 2
+    // (a bye has no actual bout to play, so the athlete must be
+    // placed directly into their next-round slot)
+    round1.forEach((bout, idx) => {
+      if (!bout.isBye) return;
+      const nextRound = bracket.rounds[1];
+      const nextBoutIdx = Math.floor(idx / 2);
+      const nextBout = nextRound[nextBoutIdx];
+      if (idx % 2 === 0) {
+        nextBout.aka = bout.winner;
+      } else {
+        nextBout.ao = bout.winner;
+      }
+    });
+
+    state.brackets.push(bracket);
+  }
+  showToast(`Generated ${state.brackets.length} brackets.`, 'success');
+  renderBracketsView();
+  updateDashboard();
+}
+
+function advanceWinner(boutId, winnerColor) {
+  let bout, bracket, roundIdx, boutIdx;
+  // Find the bout and its location
+  for (const br of state.brackets) {
+    for (let r = 0; r < br.rounds.length; r++) {
+      const bIdx = br.rounds[r].findIndex(b => b.id === boutId);
+      if (bIdx !== -1) {
+        bracket = br;
+        roundIdx = r;
+        boutIdx = bIdx;
+        bout = br.rounds[r][bIdx];
+        break;
+      }
+    }
+    if (bout) break;
+  }
+  if (!bout) return;
+
+  // Set winner
+  bout.winner = (winnerColor === 'aka') ? bout.aka : bout.ao;
+
+  // Check if this is the final
+  if (roundIdx === bracket.rounds.length - 1) {
+    bracket.champion = bout.winner;
+    showToast(`${bracket.champion.name} is the champion of ${bracket.divisionName}!`, 'success');
+    renderBracketsView();
+    return;
+  }
+
+  // Advance to next round
+  const nextRound = bracket.rounds[roundIdx + 1];
+  const nextBoutIdx = Math.floor(boutIdx / 2);
+  const nextBout = nextRound[nextBoutIdx];
+  if (boutIdx % 2 === 0) { // Winner goes to AKA
+    nextBout.aka = bout.winner;
+  } else { // Winner goes to AO
+    nextBout.ao = bout.winner;
+  }
+  renderBracketsView();
+}
+
+function renderBracketsView() {
+  const container = document.getElementById('brackets-container');
+  const empty = document.getElementById('brackets-empty');
+  const filteredBrackets = state.brackets.filter(b => state.bracketFilter === 'all' || b.discipline === state.bracketFilter);
+
+  if (!filteredBrackets.length) {
+    container.innerHTML = '';
+    empty.style.display = 'block';
+    return;
+  }
+  empty.style.display = 'none';
+
+  container.innerHTML = filteredBrackets.map(br => {
+    const isKata = br.discipline === 'kata';
+    return `
+      <div class="card bracket-division" data-discipline="${br.discipline}">
+        <h2 class="text-xl font-black mb-1 ${isKata ? 'text-purple-300' : 'text-red-300'}">${br.divisionName}</h2>
+        <p class="text-xs text-slate-500 mb-6">${br.athleteCount} athletes · ${br.boutCount} bouts</p>
+        <div class="flex gap-5 overflow-x-auto scrollbar-thin pb-4">
+          ${br.rounds.map((round, rIdx) => `
+            <div class="flex flex-col justify-around space-y-4">
+              ${round.map((bout, bIdx) => {
+                const winnerIsAka = bout.winner && bout.aka && bout.winner.id === bout.aka.id;
+                const winnerIsAo = bout.winner && bout.ao && bout.winner.id === bout.ao.id;
+                const isFinal = rIdx === br.rounds.length - 1;
+                const isChampion = isFinal && br.champion;
+                const championGlow = isChampion ? 'winner-glow' : '';
+                const akaGlow = winnerIsAka ? 'winner-glow' : '';
+                const aoGlow = winnerIsAo ? 'winner-glow' : '';
+
+                return `
+                  <div class="relative">
+                    <div class="flex flex-col gap-1 bracket-slot">
+                      <div class="aka-bg text-white p-2 rounded-lg border-2 border-transparent ${akaGlow}">
+                        <div class="text-xs font-bold">${bout.aka ? bout.aka.name : '...'}</div>
+                        <div class="text-[10px] opacity-70">${bout.aka ? bout.aka.dojo : ''}</div>
+                      </div>
+                      <div class="ao-bg text-white p-2 rounded-lg border-2 border-transparent ${aoGlow}">
+                        <div class="text-xs font-bold">${bout.ao ? bout.ao.name : '...'}</div>
+                        <div class="text-[10px] opacity-70">${bout.ao ? bout.ao.dojo : ''}</div>
+                      </div>
+                    </div>
+                    ${!bout.isBye && !bout.winner ? `<button onclick="loadBout('${bout.id}')" class="absolute -bottom-2.5 left-1/2 -translate-x-1/2 bg-slate-600 text-white text-[10px] px-2 py-0.5 rounded-full hover:bg-blue-500 no-print">Bout ${bout.number}</button>` : ''}
+                    ${!isFinal ? `<div class="bracket-line"></div>` : ''}
+                    ${rIdx > 0 ? `
+                      <div class="bracket-connector absolute left-[-20px] h-[calc(50%_+_10px)] w-[20px] top-[-10px] ${bIdx % 2 === 0 ? 'border-b-0' : 'border-t-0'}"></div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `).join('')}
+          ${br.champion ? `
+            <div class="flex items-center justify-center pl-4">
+              <div class="text-center">
+                <div class="text-4xl mb-2">🏆</div>
+                <div class="text-sm font-bold text-yellow-400">CHAMPION</div>
+                <div class="text-lg font-extrabold text-white mt-1">${br.champion.name}</div>
+                <div class="text-xs text-slate-400">${br.champion.dojo}</div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function filterBrackets(filter) {
+  state.bracketFilter = filter;
+  document.querySelectorAll('[id^="bf-"]').forEach(b => b.className = 'btn-secondary text-xs py-2 px-4');
+  document.getElementById(`bf-${filter}`).className = 'btn-primary text-xs py-2 px-4';
+  renderBracketsView();
+}
+
+function exportBoutCSV() {
+  let csv = 'Bout #,Discipline,Division,Round,Aka Name,Aka Dojo,Ao Name,Ao Dojo\n';
+  state.brackets.forEach(br => {
+    br.rounds.forEach((round, rIdx) => {
+      round.forEach(bout => {
+        if (!bout.isBye) {
+          const akaName = bout.aka ? bout.aka.name.replace(/,/g, '') : 'TBD';
+          const akaDojo = bout.aka ? bout.aka.dojo.replace(/,/g, '') : 'TBD';
+          const aoName = bout.ao ? bout.ao.name.replace(/,/g, '') : 'TBD';
+          const aoDojo = bout.ao ? bout.ao.dojo.replace(/,/g, '') : 'TBD';
+          csv += `${bout.number},${br.discipline},${br.divisionName.replace(/,/g, '')},${rIdx+1},${akaName},${akaDojo},${aoName},${aoDojo}\n`;
+        }
+      });
+    });
+  });
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "bout_list.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
+  showToast('Bout list exported.', 'success');
+}
+
+// ============================================================
+//  SCOREBOARD
+// ============================================================
+function findBoutById(id) {
+  for (const br of state.brackets) {
+    for (const round of br.rounds) {
+      const bout = round.find(b => b.id === id);
+      if (bout) return { bout, bracket: br };
+    }
+  }
+  return null;
+}
+
+function loadBout(id) {
+  const result = findBoutById(id);
+  if (!result) return;
+  const { bout, bracket } = result;
+
+  if (bracket.discipline === 'kata') {
+    state.activeKataBoutId = id;
+    openKataScoreModal(bout, bracket);
+    return;
+  }
+
+  state.activeBoutId = id;
+  setView('scoreboard');
+  renderScoreboardPanel(bout, bracket);
+}
+
+function renderBoutSelector() {
+  const container = document.getElementById('bout-selector-list');
+  const empty = document.getElementById('bout-selector-empty');
+  const q = document.getElementById('bout-search').value.toLowerCase();
+  let boutsHtml = '';
+  let count = 0;
+
+  state.brackets.forEach(br => {
+    br.rounds.forEach(round => {
+      round.forEach(bout => {
+        if (!bout.isBye && !bout.winner && bout.aka && bout.ao) {
+          const akaName = bout.aka.name.toLowerCase();
+          const aoName = bout.ao.name.toLowerCase();
+          const divName = br.divisionName.toLowerCase();
+          if (akaName.includes(q) || aoName.includes(q) || divName.includes(q)) {
+            count++;
+            boutsHtml += `
+              <button onclick="loadBout('${bout.id}')" class="w-full text-left p-2 rounded-md hover:bg-slate-800 transition-colors">
+                <div class="text-xs font-bold text-slate-300">Bout ${bout.number}: ${bout.aka.name} vs ${bout.ao.name}</div>
+                <div class="text-[10px] text-slate-500">${br.discipline} - ${br.divisionName}</div>
+              </button>
+            `;
+          }
+        }
+      });
+    });
+  });
+
+  if (count > 0) {
+    container.innerHTML = boutsHtml;
+    empty.style.display = 'none';
+  } else {
+    container.innerHTML = '';
+    empty.style.display = 'block';
+  }
+}
+
+function renderScoreboardPanel(bout, bracket) {
+  const panel = document.getElementById('scoreboard-panel');
+  panel.innerHTML = `
+    <div class="card space-y-4">
+      <div>
+        <div class="text-xs text-slate-500">Bout ${bout.number} · ${bracket.discipline}</div>
+        <h2 class="text-lg font-bold text-slate-200">${bracket.divisionName}</h2>
+      </div>
+      <div class="grid grid-cols-2 gap-4">
+        <!-- AKA -->
+        <div id="sb-aka" class="aka-bg text-white p-4 rounded-lg text-center">
+          <div class="text-2xl font-black" id="aka-name">${bout.aka.name}</div>
+          <div class="text-sm opacity-80" id="aka-dojo">${bout.aka.dojo}</div>
+          <div class="text-8xl font-black my-4" id="aka-score">0</div>
+          <div class="flex justify-center gap-2 mb-3">
+            <button onclick="addScore('aka', 3)" class="score-btn-ippon w-12 h-12 rounded-full font-bold text-lg transition-transform">3</button>
+            <button onclick="addScore('aka', 2)" class="score-btn-wazaari w-12 h-12 rounded-full font-bold text-lg transition-transform">2</button>
+            <button onclick="addScore('aka', 1)" class="score-btn-yuko w-12 h-12 rounded-full font-bold text-lg transition-transform">1</button>
+          </div>
+          <div class="flex justify-center gap-1" id="aka-penalties">
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+          </div>
+          <div class="mt-2 h-6 flex items-center justify-center">
+            <div id="aka-senshu" class="hidden senshu-badge bg-yellow-400 text-black text-xs font-bold px-2 py-0.5 rounded-full">SENSHU</div>
+          </div>
+          <div class="mt-2">
+            <button onclick="toggleSenshu('aka')" class="penalty-btn">Senshu</button>
+            <button onclick="addPenalty('aka', 1)" class="penalty-btn">C1</button>
+            <button onclick="addPenalty('aka', -1)" class="penalty-btn">Undo C1</button>
+          </div>
+        </div>
+        <!-- AO -->
+        <div id="sb-ao" class="ao-bg text-white p-4 rounded-lg text-center">
+          <div class="text-2xl font-black" id="ao-name">${bout.ao.name}</div>
+          <div class="text-sm opacity-80" id="ao-dojo">${bout.ao.dojo}</div>
+          <div class="text-8xl font-black my-4" id="ao-score">0</div>
+          <div class="flex justify-center gap-2 mb-3">
+            <button onclick="addScore('ao', 3)" class="score-btn-ippon w-12 h-12 rounded-full font-bold text-lg transition-transform">3</button>
+            <button onclick="addScore('ao', 2)" class="score-btn-wazaari w-12 h-12 rounded-full font-bold text-lg transition-transform">2</button>
+            <button onclick="addScore('ao', 1)" class="score-btn-yuko w-12 h-12 rounded-full font-bold text-lg transition-transform">1</button>
+          </div>
+          <div class="flex justify-center gap-1" id="ao-penalties">
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+            <div class="w-4 h-4 rounded-full bg-yellow-400 opacity-20"></div>
+          </div>
+          <div class="mt-2 h-6 flex items-center justify-center">
+            <div id="ao-senshu" class="hidden senshu-badge bg-yellow-400 text-black text-xs font-bold px-2 py-0.5 rounded-full">SENSHU</div>
+          </div>
+          <div class="mt-2">
+            <button onclick="toggleSenshu('ao')" class="penalty-btn">Senshu</button>
+            <button onclick="addPenalty('ao', 1)" class="penalty-btn">C1</button>
+            <button onclick="addPenalty('ao', -1)" class="penalty-btn">Undo C1</button>
+          </div>
+        </div>
+      </div>
+      <!-- TIMER & CONTROLS -->
+      <div class="card flex items-center justify-between gap-4">
+        <div class="text-center">
+          <div class="text-5xl font-black timer-display" id="timer">02:00</div>
+          <div class="text-xs text-slate-500">MATCH TIME</div>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="startTimer()" class="btn-success text-sm py-2 px-4">Start</button>
+          <button onclick="stopTimer()" class="btn-danger text-sm py-2 px-4">Stop</button>
+          <button onclick="resetTimer()" class="btn-secondary text-sm py-2 px-4">Reset</button>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="declareWinner('aka')" class="btn-primary text-sm py-2 px-4">AKA Wins</button>
+          <button onclick="declareWinner('ao')" class="btn-primary text-sm py-2 px-4">AO Wins</button>
+        </div>
+      </div>
+    </div>
+  `;
+  resetTimer();
+}
+
+// Scoreboard Logic
+let sbState = { akaScore:0, aoScore:0, akaPen:0, aoPen:0, akaSenshu:false, aoSenshu:false };
+
+function addScore(color, points) {
+  sbState[`${color}Score`] += points;
+  document.getElementById(`${color}-score`).textContent = sbState[`${color}Score`];
+  checkWinCondition();
+}
+
+function addPenalty(color, val) {
+  sbState[`${color}Pen`] = Math.max(0, Math.min(4, sbState[`${color}Pen`] + val));
+  const pDiv = document.getElementById(`${color}-penalties`);
+  pDiv.querySelectorAll('div').forEach((d,i) => {
+    d.style.opacity = (i < sbState[`${color}Pen`]) ? '1' : '0.2';
+  });
+  if (sbState[`${color}Pen`] === 4) {
+    declareWinner(color === 'aka' ? 'ao' : 'aka', 'Shikaku (Disqualification)');
+  }
+}
+
+function toggleSenshu(color) {
+  sbState[`${color}Senshu`] = !sbState[`${color}Senshu`];
+  const otherColor = color === 'aka' ? 'ao' : 'aka';
+  if (sbState[`${color}Senshu`]) {
+    sbState[`${otherColor}Senshu`] = false;
+    document.getElementById(`${otherColor}-senshu`).classList.add('hidden');
+  }
+  document.getElementById(`${color}-senshu`).classList.toggle('hidden');
+}
+
+function startTimer() {
+  if (state.timerRunning) return;
+  state.timerRunning = true;
+  state.timerInterval = setInterval(() => {
+    state.timerSeconds--;
+    updateTimerDisplay();
+    if (state.timerSeconds <= 0) {
+      stopTimer();
+      checkWinCondition();
+    }
+  }, 1000);
+}
+
+function stopTimer() {
+  clearInterval(state.timerInterval);
+  state.timerRunning = false;
+}
+
+function resetTimer() {
+  stopTimer();
+  state.timerSeconds = state.timerDuration;
+  updateTimerDisplay();
+  sbState = { akaScore:0, aoScore:0, akaPen:0, aoPen:0, akaSenshu:false, aoSenshu:false };
+  if(document.getElementById('aka-score')) {
+    document.getElementById('aka-score').textContent = 0;
+    document.getElementById('ao-score').textContent = 0;
+    addPenalty('aka',-4); addPenalty('ao',-4);
+    document.getElementById('aka-senshu').classList.add('hidden');
+    document.getElementById('ao-senshu').classList.add('hidden');
+  }
+}
+
+function updateTimerDisplay() {
+  const mins = String(Math.floor(state.timerSeconds / 60)).padStart(2, '0');
+  const secs = String(state.timerSeconds % 60).padStart(2, '0');
+  document.getElementById('timer').textContent = `${mins}:${secs}`;
+}
+
+function checkWinCondition() {
+  // 8-point gap rule
+  if (Math.abs(sbState.akaScore - sbState.aoScore) >= 8) {
+    stopTimer();
+    if (sbState.akaScore > sbState.aoScore) declareWinner('aka', '8-Point Gap');
+    else declareWinner('ao', '8-Point Gap');
+    return;
+  }
+  // Time up
+  if (state.timerSeconds <= 0) {
+    if (sbState.akaScore > sbState.aoScore) declareWinner('aka');
+    else if (sbState.aoScore > sbState.akaScore) declareWinner('ao');
+    else if (sbState.akaSenshu) declareWinner('aka', 'Senshu');
+    else if (sbState.aoSenshu) declareWinner('ao', 'Senshu');
+    else {
+      // Hantei - requires judge input, for now we prompt user
+      const winner = prompt("Hantei (Judges' Decision): Enter 'aka' or 'ao'");
+      if (winner && (winner.toLowerCase() === 'aka' || winner.toLowerCase() === 'ao')) {
+        declareWinner(winner.toLowerCase(), 'Hantei');
+      } else {
+        showToast("Match is a draw. Hantei needed.", "info");
+      }
+    }
+  }
+}
+
+function declareWinner(color, reason = '') {
+  if (!state.activeBoutId) return;
+  const winnerName = document.getElementById(`${color}-name`).textContent;
+  showToast(`${winnerName} wins! ${reason}`, 'success');
+  document.getElementById(`sb-${color}`).classList.add('winner-glow');
+  stopTimer();
+  advanceWinner(state.activeBoutId, color);
+  state.activeBoutId = null;
+}
+
+// Kata Score Modal
+function openKataScoreModal(bout, bracket) {
+  state.activeKataBoutId = bout.id;
+  document.getElementById('ks-title').textContent = `Kata Judging: ${bout.aka.name} vs ${bout.ao.name}`;
+  document.getElementById('ks-subtitle').textContent = bracket.divisionName;
+  const panels = document.getElementById('ks-panels');
+  panels.innerHTML = `
+    <div class="aka-bg p-4 rounded-lg">
+      <h3 class="font-bold text-white">${bout.aka.name}</h3>
+      <div class="grid grid-cols-4 gap-2 mt-2">
+        ${[...Array(7)].map((_,i) => `<input type="number" step="0.1" min="0" max="10" class="grid-input" oninput="calcKataTotal('aka')" id="aka-j${i}">`).join('')}
+      </div>
+      <div class="mt-3 text-right"><span class="text-xs mr-2">TOTAL:</span><span class="font-bold text-lg" id="aka-total">0.0</span></div>
+    </div>
+    <div class="ao-bg p-4 rounded-lg">
+      <h3 class="font-bold text-white">${bout.ao.name}</h3>
+      <div class="grid grid-cols-4 gap-2 mt-2">
+        ${[...Array(7)].map((_,i) => `<input type="number" step="0.1" min="0" max="10" class="grid-input" oninput="calcKataTotal('ao')" id="ao-j${i}">`).join('')}
+      </div>
+      <div class="mt-3 text-right"><span class="text-xs mr-2">TOTAL:</span><span class="font-bold text-lg" id="ao-total">0.0</span></div>
+    </div>
+  `;
+  document.getElementById('modal-kata-score').classList.remove('hidden');
+}
+
+function calcKataTotal(color) {
+  let scores = [];
+  for(let i=0; i<7; i++) {
+    const val = parseFloat(document.getElementById(`${color}-j${i}`).value);
+    if (!isNaN(val)) scores.push(val);
+  }
+  if (scores.length < 3) {
+    document.getElementById(`${color}-total`).textContent = '0.0';
+    return;
+  }
+  scores.sort((a,b)=>a-b);
+  // Remove 2 highest and 2 lowest if 7 judges, 1 if 5 judges, etc.
+  const toRemove = scores.length >= 7 ? 2 : (scores.length >= 5 ? 1 : 0);
+  const finalScores = scores.slice(toRemove, scores.length - toRemove);
+  const total = finalScores.reduce((sum, s) => sum + s, 0);
+  document.getElementById(`${color}-total`).textContent = total.toFixed(1);
+}
+
+function saveKataScore() {
+  const akaTotal = parseFloat(document.getElementById('aka-total').textContent);
+  const aoTotal = parseFloat(document.getElementById('ao-total').textContent);
+  if (akaTotal === aoTotal) {
+    showToast('Scores are tied. Re-performance or judge decision needed.', 'error');
+    return;
+  }
+  const winner = akaTotal > aoTotal ? 'aka' : 'ao';
+  advanceWinner(state.activeKataBoutId, winner);
+  closeModal('modal-kata-score');
+  state.activeKataBoutId = null;
+}
+
+
+// ============================================================
+//  INITIALIZATION
+// ============================================================
+window.onload = () => {
+  loadDefaultDivisions();
+  setView('dashboard');
+  updateDashboard();
+};
+</script>
+</body>
+</html>

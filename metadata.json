@@ -1,0 +1,8 @@
+{
+  "name": "KAAI - Your Karate AI",
+  "description": "WKF-style karate tournament management platform for divisions, athlete intake, single-elimination brackets, and live digital tatami scoreboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

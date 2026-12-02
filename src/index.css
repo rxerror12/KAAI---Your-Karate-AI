@@ -1,0 +1,189 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #111318;
+    color: #F4F5F7;
+    min-height: 100vh;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    text-wrap: balance;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  a:focus-visible {
+    outline: 2px solid #C6F36A;
+    outline-offset: 2px;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* KAAI PRO Linear / Vercel / Apple Sports Tech Design System */
+.bg-graphite-main {
+  background-color: #111318;
+}
+
+.bg-charcoal-sidebar {
+  background-color: #0B0D12;
+}
+
+.bg-card-surface {
+  background-color: #191D25;
+  border: 1px solid #303641;
+}
+
+.bg-card-surface:hover {
+  border-color: #404859;
+}
+
+.bg-elevated-surface {
+  background-color: #202630;
+  border: 1px solid #303641;
+}
+
+.btn-primary-lime {
+  background-color: #C6F36A;
+  color: #0B0D12;
+  font-weight: 700;
+  transition: all 0.2s ease;
+}
+
+.btn-primary-lime:hover {
+  background-color: #b8e652;
+  box-shadow: 0 0 20px rgba(198, 243, 106, 0.25);
+}
+
+.btn-secondary-graphite {
+  background-color: #191D25;
+  color: #F4F5F7;
+  border: 1px solid #303641;
+  font-weight: 600;
+  transition: all 0.2s ease;
+}
+
+.btn-secondary-graphite:hover {
+  background-color: #202630;
+  border-color: #404859;
+}
+
+.btn-violet-accent {
+  background-color: #9B87F5;
+  color: #0B0D12;
+  font-weight: 700;
+  transition: all 0.2s ease;
+}
+
+.btn-violet-accent:hover {
+  background-color: #8b73f3;
+  box-shadow: 0 0 20px rgba(155, 135, 245, 0.25);
+}
+
+.text-primary-white {
+  color: #F4F5F7;
+}
+
+.text-secondary-silver {
+  color: #929BAA;
+}
+
+.text-titanium {
+  color: #B8C0CC;
+}
+
+.text-electric-lime {
+  color: #C6F36A;
+}
+
+.text-vibrant-violet {
+  color: #9B87F5;
+}
+
+.border-graphite {
+  border-color: #303641;
+}
+
+.sidebar-active-indicator {
+  border-left: 3px solid #C6F36A;
+  background-color: rgba(32, 38, 48, 0.7);
+  color: #F4F5F7;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: #0B0D12;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #303641;
+  border-radius: 3px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: #404859;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .print-card {
+    background: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    color: #000000 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-text-dark {
+    color: #0f172a !important;
+  }
+
+  .print-text-muted {
+    color: #475569 !important;
+  }
+
+  .print-slot-aka,
+  .print-slot-ao {
+    background: #f8fafc !important;
+    border: 1px solid #94a3b8 !important;
+    color: #0f172a !important;
+  }
+
+  .print-winner-slot {
+    border: 2px solid #000000 !important;
+    font-weight: 700 !important;
+  }
+
+  .bout-sheet-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .bout-sheet-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
+}
