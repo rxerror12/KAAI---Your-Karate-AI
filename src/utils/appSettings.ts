@@ -4,6 +4,7 @@ import type { VoiceControlLocale } from './voiceCommands';
 
 export interface AppSettings {
   qrCheckInEnabled: boolean;
+  qrPassesEnabled: boolean;
   announceOnCheckIn: boolean;
   defaultQrMode: 'smart-link' | 'offline-text';
   defaultKataMode: KataJudgingMode;
@@ -29,6 +30,7 @@ const APP_SETTINGS_CHANGE_EVENT = 'kaai:app-settings-changed';
 export function getDefaultAppSettings(): AppSettings {
   return {
     qrCheckInEnabled: true,
+    qrPassesEnabled: false,
     announceOnCheckIn: true,
     defaultQrMode: 'smart-link',
     defaultKataMode: 'pool',
@@ -61,6 +63,10 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.qrCheckInEnabled === 'boolean'
           ? parsed.qrCheckInEnabled
           : defaults.qrCheckInEnabled,
+      qrPassesEnabled:
+        typeof parsed.qrPassesEnabled === 'boolean'
+          ? parsed.qrPassesEnabled
+          : defaults.qrPassesEnabled,
       announceOnCheckIn:
         typeof parsed.announceOnCheckIn === 'boolean'
           ? parsed.announceOnCheckIn

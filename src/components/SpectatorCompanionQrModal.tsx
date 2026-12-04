@@ -12,7 +12,13 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { getStoredQrBaseUrl } from '../utils/athleteStats';
+import {
+  fetchLanNetworkInfo,
+  getStoredQrBaseUrl,
+  isLocalLoopbackUrl,
+  type LanNetworkInfo,
+} from '../utils/athleteStats';
+import { getJoinedRemoteServerUrl } from '../utils/serverEndpoint';
 import {
   getSpectatorCompanionHref,
   openSpectatorCompanionWindow,
@@ -29,13 +35,33 @@ export function SpectatorCompanionQrModal({
   onClose,
   onNotify,
 }: SpectatorCompanionQrModalProps) {
+  const [networkInfo, setNetworkInfo] = useState<LanNetworkInfo | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    void fetchLanNetworkInfo().then((info) => {
+      setNetworkInfo(info);
+    });
+  }, [open]);
+
+  const effectiveBaseUrl = (() => {
+    const joinedRemote = getJoinedRemoteServerUrl();
+    if (joinedRemote) return joinedRemote;
+    const stored = getStoredQrBaseUrl();
+    if (networkInfo?.publicUrl && (isLocalLoopbackUrl(stored) || isLocalLoopbackUrl(window.location.origin))) {
+      return networkInfo.publicUrl;
+    }
+    if (isLocalLoopbackUrl(stored) && networkInfo?.recommendedUrl) {
+      return networkInfo.recommendedUrl;
+    }
+    return stored;
+  })();
+
   const targetUrl = (() => {
-    const baseUrl = getStoredQrBaseUrl();
     try {
-      const u = new URL(baseUrl);
+      const u = new URL(effectiveBaseUrl);
       u.searchParams.set('companion', '1');
       u.hash = 'companion=1';
       return u.toString();
@@ -174,7 +200,7 @@ export function SpectatorCompanionQrModal({
         </div>
 
         {/* QR IMAGE CONTAINER */}
-        <div className="flex justify-center">
+        <div className="flex flex-col items-center gap-2">
           <div className="p-3 bg-white rounded-2xl border-4 border-amber-400/70 shadow-lg">
             {qrDataUrl ? (
               <img src={qrDataUrl} alt="Spectator Companion QR" className="w-56 h-56 rounded-xl" />
@@ -183,6 +209,14 @@ export function SpectatorCompanionQrModal({
                 Generating QR...
               </div>
             )}
+          </div>
+          <div className="text-[11px] font-mono-tabular text-slate-400 truncate max-w-full px-2">
+            {networkInfo?.publicUrl && effectiveBaseUrl === networkInfo.publicUrl ? (
+              <span className="text-emerald-400 font-bold mr-1.5">Public Internet ·</span>
+            ) : (
+              <span className="text-amber-400 font-bold mr-1.5">LAN Wi-Fi ·</span>
+            )}
+            {effectiveBaseUrl}
           </div>
         </div>
 

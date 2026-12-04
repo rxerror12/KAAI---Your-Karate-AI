@@ -55,7 +55,7 @@ export interface BoutTimelineEntry {
 export interface BoutSignOff {
   signedBy: string;
   role: string;
-  signatureDataUrl: string;
+  signatureDataUrl?: string;
   signedAt: string;
 }
 

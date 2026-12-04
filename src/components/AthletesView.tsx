@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  CreditCard,
   Download,
   FileSpreadsheet,
   Pencil,
@@ -14,7 +15,6 @@ import {
   Sparkles,
   Trash2,
   Upload,
-  UserCheck,
   Users,
   Volume2,
   X,
@@ -39,6 +39,12 @@ import {
   smartMapSpreadsheetColumns,
 } from '../utils/excelImportMapper';
 import { downloadAthleteQrPassesPdf } from '../utils/pdfPassesAndCerts';
+import {
+  downloadIdCardsPdf,
+  loadAthletePhotos,
+  loadIdCardSettings,
+  loadIdTemplateImage,
+} from '../utils/idCardStudio';
 import { getSampleAthletes } from '../utils/sampleAthletes';
 import { calcAge, parseDateFlexible } from '../utils/tournament';
 import { AthleteQrModal } from './AthleteQrModal';
@@ -48,6 +54,7 @@ interface AthletesViewProps {
   athletes: Athlete[];
   state: TournamentState;
   qrCheckInEnabled: boolean;
+  qrPassesEnabled: boolean;
   defaultQrMode: 'smart-link' | 'offline-text';
   onAddAthlete: (payload: BulkAthleteInput) => Promise<void>;
   onUpdateAthlete: (id: string, payload: BulkAthleteInput) => Promise<void>;
@@ -66,6 +73,7 @@ export function AthletesView({
   athletes,
   state,
   qrCheckInEnabled,
+  qrPassesEnabled,
   defaultQrMode,
   onAddAthlete,
   onUpdateAthlete,
@@ -105,6 +113,7 @@ export function AthletesView({
   const [checkInFilter, setCheckInFilter] = useState<'all' | 'checked-in' | 'pending'>('all');
   const [qrAthlete, setQrAthlete] = useState<Athlete | null>(null);
   const [printingQrBatch, setPrintingQrBatch] = useState(false);
+  const [printingIdCards, setPrintingIdCards] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [editingAthlete, setEditingAthlete] = useState<Athlete | null>(null);
   const [editForm, setEditForm] = useState<{
@@ -475,6 +484,45 @@ export function AthletesView({
     }
   }
 
+  async function handleExportAllIdCards() {
+    const list = filteredAthletes.length > 0 ? filteredAthletes : athletes;
+    if (list.length === 0) return;
+    setPrintingIdCards(true);
+    try {
+      const idSettings = loadIdCardSettings();
+      const photos = loadAthletePhotos();
+      const hasCustomTemplate = Boolean(loadIdTemplateImage());
+      const effectiveSettings =
+        idSettings.mode === 'template' && !hasCustomTemplate
+          ? { ...idSettings, mode: 'designed' as const }
+          : idSettings;
+
+      if (idSettings.mode === 'template' && !hasCustomTemplate) {
+        onNotify(
+          'No custom template image attached in ID Studio — exporting using Built-In Accreditation layout.',
+          'info',
+        );
+      }
+
+      await downloadIdCardsPdf(list, state, effectiveSettings, photos);
+      onNotify(
+        `Exported ${list.length} ID Card(s) using your ID Studio settings (${
+          effectiveSettings.mode === 'template' ? 'Custom Template' : 'Built-In Pass'
+        } · ${effectiveSettings.orientation}).`,
+        'success',
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to generate ID Cards PDF.',
+        'error',
+      );
+    } finally {
+      setPrintingIdCards(false);
+    }
+  }
+
+  const targetIdCardCount = (filteredAthletes.length > 0 ? filteredAthletes : athletes).length;
+
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -486,16 +534,31 @@ export function AthletesView({
             Register competitors manually or bulk-import from Excel/CSV. Each athlete is automatically placed into Kata and Kumite divisions.
           </p>
         </div>
-        {onOpenIdCards && (
-          <button
-            type="button"
-            onClick={onOpenIdCards}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-blue-200 bg-blue-950/60 hover:bg-blue-900/70 border border-blue-700/60 rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
-          >
-            <UserCheck className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
-            WKF ID Cards
-          </button>
-        )}
+
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {athletes.length > 0 && (
+            <button
+              type="button"
+              disabled={printingIdCards}
+              onClick={() => void handleExportAllIdCards()}
+              title="Generate print-ready A4 PDF of all athlete ID cards using your saved ID Studio layout, access zones, QR, and signature blanks"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-extrabold text-[#0B0D12] bg-[#C6F36A] hover:bg-[#d5f88d] disabled:opacity-50 rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              {printingIdCards ? 'Generating IDs...' : `Make All IDs (${targetIdCardCount})`}
+            </button>
+          )}
+          {onOpenIdCards && (
+            <button
+              type="button"
+              onClick={onOpenIdCards}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-blue-200 bg-blue-950/60 hover:bg-blue-900/70 border border-blue-700/60 rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
+            >
+              <CreditCard className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+              ID Studio
+            </button>
+          )}
+        </div>
       </div>
 
       {!hasCutoffDate ? (
@@ -958,18 +1021,31 @@ export function AthletesView({
               </button>
             )}
 
+            {athletes.length > 0 && (
+              <button
+                type="button"
+                disabled={printingIdCards}
+                onClick={() => void handleExportAllIdCards()}
+                title="Generate all athlete ID cards using current ID Studio settings (layout, access zones, QR, and signature blanks)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-[#0B0D12] bg-[#C6F36A] hover:bg-[#d5f88d] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {printingIdCards ? 'Generating IDs...' : `Make All IDs (${targetIdCardCount})`}
+              </button>
+            )}
+
             {onOpenIdCards && (
               <button
                 type="button"
                 onClick={onOpenIdCards}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-blue-200 bg-blue-950/60 hover:bg-blue-900/70 border border-blue-700/60 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <UserCheck className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
-                WKF ID Cards
+                <CreditCard className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+                ID Studio
               </button>
             )}
 
-            {athletes.length > 0 && (
+            {qrPassesEnabled && athletes.length > 0 && (
               <button
                 type="button"
                 disabled={printingQrBatch}
@@ -1112,15 +1188,17 @@ export function AthletesView({
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setQrAthlete(a)}
-                          title={`QR Fighter Pass for ${a.name}`}
-                          aria-label={`QR Pass for ${a.name}`}
-                          className="p-1 text-blue-300 hover:text-blue-200 transition-colors mr-1"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                        </button>
+                        {qrPassesEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => setQrAthlete(a)}
+                            title={`QR Fighter Pass for ${a.name}`}
+                            aria-label={`QR Pass for ${a.name}`}
+                            className="p-1 text-blue-300 hover:text-blue-200 transition-colors mr-1"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditAthlete(a)}

@@ -43,6 +43,7 @@ import {
 import { SpectatorCompanionQrModal } from './SpectatorCompanionQrModal';
 import { TatamiScheduleEtaModal } from './TatamiScheduleEtaModal';
 import { loadAppSettings, subscribeAppSettings, type AppSettings } from '../utils/appSettings';
+import { hasActiveBackendServer, resolveApiUrl } from '../utils/serverEndpoint';
 
 export function isTatamiLobbyMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -481,14 +482,16 @@ export function TatamiManagerView({
               type="date"
               required
               aria-label="Tournament Age Cut-off Date"
-              disabled={savingCutoff}
               value={ageCutoffDate !== undefined ? ageCutoffDate : (tatamiConfig.ageCutoffDate || '')}
               onChange={async (e) => {
-                const nextVal = e.target.value;
+                const nextVal = e.target.value.trim();
                 if (!nextVal) {
                   onNotify('Age cut-off date is mandatory.', 'error');
                   return;
                 }
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(nextVal)) return;
+                const year = Number(nextVal.slice(0, 4));
+                if (year < 1900 || year > 2100) return;
                 const updated = saveTatamiConfig({ ...tatamiConfig, ageCutoffDate: nextVal });
                 setTatamiConfig(updated);
                 if (onSetAgeCutoffDate) {
@@ -507,7 +510,7 @@ export function TatamiManagerView({
                   onNotify(`Age cut-off date set to ${nextVal}.`, 'info');
                 }
               }}
-              className="px-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-amber-300 font-mono-tabular font-bold focus:outline-none focus:border-amber-400 disabled:opacity-50"
+              className="px-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-amber-300 font-mono-tabular font-bold focus:outline-none focus:border-amber-400"
             />
           </div>
         </div>
@@ -886,10 +889,9 @@ export function TatamiLobbyPage() {
   async function refreshLobbyState() {
     setTatamiConfig(loadTatamiConfig());
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    const isFile = typeof window !== 'undefined' && window.location.protocol === 'file:';
-    if (isOnline && !isFile) {
+    if (isOnline && hasActiveBackendServer()) {
       try {
-        const res = await fetch('/api/state', { cache: 'no-store' });
+        const res = await fetch(resolveApiUrl('/api/state'), { cache: 'no-store' });
         if (res.ok) {
           const data = (await res.json()) as TournamentState;
           setState(data);

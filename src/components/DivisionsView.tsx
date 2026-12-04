@@ -58,7 +58,10 @@ export function DivisionsView({
   >(null);
   const cutoffInputRef = useRef<HTMLInputElement>(null);
 
+  const lastSavedCutoffRef = useRef(ageCutoffDate || '');
+
   useEffect(() => {
+    lastSavedCutoffRef.current = ageCutoffDate || '';
     setCutoffInput(ageCutoffDate || '');
     if (ageCutoffDate?.trim()) {
       setCutoffError(null);
@@ -74,19 +77,14 @@ export function DivisionsView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [modalForm]);
 
-  const hasCutoffDate = Boolean(ageCutoffDate?.trim());
-
-  function requireCutoffDateOrWarn(): boolean {
-    if (hasCutoffDate) {
-      setCutoffError(null);
-      return true;
-    }
-    setCutoffError(
-      'Tournament Age Cut-Off Date is mandatory. Please select and save the cut-off date before configuring divisions.',
-    );
-    cutoffInputRef.current?.focus();
-    return false;
+  function isValidCutoffDateString(val: string): boolean {
+    const clean = val.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return false;
+    const year = Number(clean.slice(0, 4));
+    return year >= 1900 && year <= 2100;
   }
+
+  const hasCutoffDate = Boolean(ageCutoffDate?.trim());
 
   async function handleSaveCutoffDate(val: string) {
     const clean = val.trim();
@@ -94,15 +92,41 @@ export function DivisionsView({
       setCutoffError('Age Cut-Off Date is mandatory and cannot be empty.');
       return;
     }
+    if (!isValidCutoffDateString(clean)) {
+      setCutoffError('Please enter a complete valid date (YYYY-MM-DD).');
+      return;
+    }
+    if (clean === lastSavedCutoffRef.current) {
+      setCutoffError(null);
+      return;
+    }
+    lastSavedCutoffRef.current = clean;
     setSavingCutoff(true);
     setCutoffError(null);
     try {
       await onSetAgeCutoffDate(clean);
     } catch (err) {
+      lastSavedCutoffRef.current = ageCutoffDate || '';
       setCutoffError(err instanceof Error ? err.message : 'Failed to save age cut-off date.');
     } finally {
       setSavingCutoff(false);
     }
+  }
+
+  function requireCutoffDateOrWarn(): boolean {
+    if (hasCutoffDate) {
+      setCutoffError(null);
+      return true;
+    }
+    if (isValidCutoffDateString(cutoffInput)) {
+      void handleSaveCutoffDate(cutoffInput);
+      return true;
+    }
+    setCutoffError(
+      'Tournament Age Cut-Off Date is mandatory. Please select the cut-off date before configuring divisions.',
+    );
+    cutoffInputRef.current?.focus();
+    return false;
   }
 
   function openAddModal(discipline: DivisionDiscipline) {
@@ -268,16 +292,20 @@ export function DivisionsView({
               type="date"
               required
               aria-label="Mandatory Tournament Age Cut-Off Date"
-              disabled={savingCutoff}
               value={cutoffInput}
               onChange={(e) => {
                 const nextVal = e.target.value;
                 setCutoffInput(nextVal);
-                if (nextVal) {
+                if (isValidCutoffDateString(nextVal)) {
                   void handleSaveCutoffDate(nextVal);
                 }
               }}
-              className={`px-3 py-2 text-xs bg-slate-950 border rounded-lg font-mono-tabular font-bold focus:outline-none disabled:opacity-50 ${
+              onBlur={() => {
+                if (isValidCutoffDateString(cutoffInput) && cutoffInput.trim() !== (ageCutoffDate || '').trim()) {
+                  void handleSaveCutoffDate(cutoffInput);
+                }
+              }}
+              className={`px-3 py-2 text-xs bg-slate-950 border rounded-lg font-mono-tabular font-bold focus:outline-none ${
                 hasCutoffDate
                   ? 'border-emerald-700/70 text-emerald-300 focus:border-emerald-400'
                   : 'border-amber-500 text-amber-300 focus:border-amber-400'
@@ -288,7 +316,7 @@ export function DivisionsView({
               disabled={savingCutoff || !cutoffInput.trim()}
               className="px-3.5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
             >
-              {savingCutoff ? 'Applying...' : 'Apply Date'}
+              {savingCutoff ? 'Applying...' : hasCutoffDate && cutoffInput.trim() === (ageCutoffDate || '').trim() ? 'Applied' : 'Apply Date'}
             </button>
           </form>
         </div>

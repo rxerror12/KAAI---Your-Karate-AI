@@ -1,10 +1,11 @@
 import 'dotenv/config';
 import express from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -22,6 +23,7 @@ import {
   getAgeCutoffDate,
   getFullState,
   getSecurityStatus,
+  getServerStats,
   loadWkfDivisions,
   manualEditBout,
   recordBoutWinner,
@@ -99,9 +101,313 @@ async function startServer() {
 
   app.use(express.json({ limit: '5mb' }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+  function getLanUrls(): string[] {
+    const interfaces = os.networkInterfaces();
+    const privateLan: string[] = [];
+    const otherIpv4: string[] = [];
+    for (const [ifName, entries] of Object.entries(interfaces)) {
+      if (!entries) continue;
+      for (const info of entries) {
+        if (info.family !== 'IPv4' || info.internal) continue;
+        const addr = info.address;
+        const url = `http://${addr}:${PORT}`;
+        const lowerName = ifName.toLowerCase();
+        const isWifiOrLan =
+          addr.startsWith('192.168.') ||
+          addr.startsWith('10.') ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(addr);
+        if (
+          isWifiOrLan &&
+          !lowerName.includes('docker') &&
+          !lowerName.includes('veth') &&
+          !lowerName.includes('wsl')
+        ) {
+          if (lowerName.includes('wi-fi') || lowerName.includes('wifi') || lowerName.includes('wlan')) {
+            privateLan.unshift(url);
+          } else {
+            privateLan.push(url);
+          }
+        } else {
+          otherIpv4.push(url);
+        }
+      }
+    }
+    return Array.from(new Set([...privateLan, ...otherIpv4]));
+  }
+
+  function isPrivateOrLocalHost(hostHeader: string): boolean {
+    const hostname = hostHeader.split(':')[0].toLowerCase().replace(/^\[|\]$/g, '');
+    return (
+      !hostname ||
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '0.0.0.0' ||
+      hostname === '::1' ||
+      hostname.startsWith('192.168.') ||
+      hostname.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(hostname) ||
+      hostname.endsWith('.local')
+    );
+  }
+
+  function detectRequestPublicUrl(req: express.Request): string | null {
+    const envPublic = process.env.PUBLIC_URL?.trim().replace(/\/+$/, '');
+    if (envPublic) return envPublic;
+
+    const fwdHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
+    const rawHost = fwdHost || req.headers.host || '';
+    if (!rawHost || isPrivateOrLocalHost(rawHost)) return null;
+
+    const fwdProto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+    const proto = fwdProto || (req.secure ? 'https' : 'https');
+    return `${proto}://${rawHost}`.replace(/\/+$/, '');
+  }
+
+  // ==================== PUBLIC INTERNET TUNNEL (CLOUDFLARE QUICK TUNNEL) ====================
+  let activeTunnelProc: ChildProcess | null = null;
+  let activeTunnelUrl: string | null = null;
+  let tunnelStatus: 'idle' | 'starting' | 'online' | 'error' = 'idle';
+  let tunnelError: string | null = null;
+  let pendingTunnelStart: Promise<string> | null = null;
+
+  function getCachedCloudflaredPath(): string {
+    const binDir = path.resolve(process.cwd(), 'data', 'bin');
+    const exeName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
+    return path.join(binDir, exeName);
+  }
+
+  async function resolveCloudflaredBinary(): Promise<string> {
+    // 1. Check if cloudflared is already on system PATH
+    try {
+      await promisify(execFile)('cloudflared', ['--version'], { timeout: 4000 });
+      return 'cloudflared';
+    } catch {
+      // Not on PATH
+    }
+
+    // 2. Check cached binary
+    const cached = getCachedCloudflaredPath();
+    if (fs.existsSync(cached)) {
+      return cached;
+    }
+
+    // 3. Auto-download official cloudflared binary for Windows / Linux / macOS
+    const binDir = path.dirname(cached);
+    if (!fs.existsSync(binDir)) {
+      fs.mkdirSync(binDir, { recursive: true });
+    }
+
+    let downloadUrl = '';
+    let isTgz = false;
+    if (process.platform === 'win32') {
+      downloadUrl =
+        process.arch === 'arm64'
+          ? 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-arm64.exe'
+          : 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe';
+    } else if (process.platform === 'linux') {
+      downloadUrl =
+        process.arch === 'arm64'
+          ? 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64'
+          : 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64';
+    } else if (process.platform === 'darwin') {
+      isTgz = true;
+      downloadUrl =
+        process.arch === 'arm64'
+          ? 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz'
+          : 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-amd64.tgz';
+    } else {
+      throw new Error(`Unsupported OS for auto-tunnel: ${process.platform}`);
+    }
+
+    const res = await fetch(downloadUrl, { redirect: 'follow' });
+    if (!res.ok) {
+      throw new Error(`Failed to download cloudflared (${res.status}).`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+
+    if (isTgz) {
+      const tgzPath = path.join(binDir, 'cloudflared.tgz');
+      await fs.promises.writeFile(tgzPath, buf);
+      await promisify(execFile)('tar', ['-xzf', tgzPath, '-C', binDir], { timeout: 15000 });
+      await fs.promises.unlink(tgzPath).catch(() => {});
+    } else {
+      await fs.promises.writeFile(cached, buf);
+    }
+
+    if (process.platform !== 'win32') {
+      await fs.promises.chmod(cached, 0o755);
+    }
+    return cached;
+  }
+
+  function stopPublicTunnel(): void {
+    if (activeTunnelProc) {
+      try {
+        activeTunnelProc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      activeTunnelProc = null;
+    }
+    activeTunnelUrl = null;
+    tunnelStatus = 'idle';
+    tunnelError = null;
+    pendingTunnelStart = null;
+  }
+
+  async function startPublicTunnel(): Promise<string> {
+    if (activeTunnelUrl && activeTunnelProc && tunnelStatus === 'online') {
+      return activeTunnelUrl;
+    }
+    if (pendingTunnelStart) {
+      return pendingTunnelStart;
+    }
+
+    tunnelStatus = 'starting';
+    tunnelError = null;
+
+    pendingTunnelStart = (async () => {
+      try {
+        const bin = await resolveCloudflaredBinary();
+        return await new Promise<string>((resolve, reject) => {
+          let settled = false;
+          const proc = spawn(
+            bin,
+            ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${PORT}`],
+            { stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+          activeTunnelProc = proc;
+
+          const timeout = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              stopPublicTunnel();
+              tunnelStatus = 'error';
+              tunnelError = 'Timed out waiting for public internet URL.';
+              reject(new Error(tunnelError));
+            }
+          }, 25000);
+
+          const handleOutput = (chunk: Buffer) => {
+            const text = chunk.toString('utf8');
+            const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+            if (match && !settled) {
+              settled = true;
+              clearTimeout(timeout);
+              activeTunnelUrl = match[0];
+              tunnelStatus = 'online';
+              tunnelError = null;
+              resolve(match[0]);
+            }
+          };
+
+          proc.stdout?.on('data', handleOutput);
+          proc.stderr?.on('data', handleOutput);
+
+          proc.on('error', (err) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timeout);
+              activeTunnelProc = null;
+              tunnelStatus = 'error';
+              tunnelError = err.message;
+              reject(err);
+            }
+          });
+
+          proc.on('exit', (code) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timeout);
+              activeTunnelProc = null;
+              tunnelStatus = 'error';
+              tunnelError = `Public tunnel exited (code ${code ?? 'unknown'}).`;
+              reject(new Error(tunnelError));
+            } else {
+              activeTunnelProc = null;
+              activeTunnelUrl = null;
+              tunnelStatus = 'idle';
+            }
+          });
+        });
+      } finally {
+        pendingTunnelStart = null;
+      }
+    })();
+
+    return pendingTunnelStart;
+  }
+
+  process.on('exit', stopPublicTunnel);
+  process.on('SIGINT', () => {
+    stopPublicTunnel();
+    process.exit(0);
   });
+  process.on('SIGTERM', () => {
+    stopPublicTunnel();
+    process.exit(0);
+  });
+
+  function buildNetworkPayload(req: express.Request) {
+    const lanUrls = getLanUrls();
+    const requestPublicUrl = detectRequestPublicUrl(req);
+    const publicUrl = activeTunnelUrl || requestPublicUrl || null;
+    const mode: 'public' | 'lan' = publicUrl ? 'public' : 'lan';
+    const recommendedUrl = publicUrl || lanUrls[0] || null;
+    return {
+      port: PORT,
+      mode,
+      publicUrl,
+      tunnelUrl: activeTunnelUrl,
+      tunnelStatus,
+      tunnelError,
+      lanUrls,
+      urls: Array.from(new Set([...(publicUrl ? [publicUrl] : []), ...lanUrls])),
+      recommendedUrl,
+    };
+  }
+
+  app.get('/api/health', (req, res) => {
+    const net = buildNetworkPayload(req);
+    let stats = { athletes: 0, brackets: 0, divisions: 0 };
+    try {
+      stats = getServerStats();
+    } catch {
+      // ignore
+    }
+    res.json({
+      ok: true,
+      mode: net.mode,
+      publicUrl: net.publicUrl,
+      lanUrls: net.lanUrls,
+      stats,
+      serverTime: Date.now(),
+    });
+  });
+
+  app.get('/api/network-info', (req, res) => {
+    res.json(buildNetworkPayload(req));
+  });
+
+  app.get('/api/server/public-tunnel/status', (req, res) => {
+    res.json(buildNetworkPayload(req));
+  });
+
+  app.post('/api/server/public-tunnel/start', async (req, res) => {
+    try {
+      const url = await startPublicTunnel();
+      res.json({ ok: true, url, ...buildNetworkPayload(req) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start public internet tunnel.';
+      res.status(502).json({ ok: false, error: msg, ...buildNetworkPayload(req) });
+    }
+  });
+
+  app.post('/api/server/public-tunnel/stop', (req, res) => {
+    stopPublicTunnel();
+    res.json({ ok: true, ...buildNetworkPayload(req) });
+  });
+
 
   const execFileAsync = promisify(execFile);
   let pendingSingleFileBuild: Promise<string> | null = null;
@@ -1591,7 +1897,9 @@ Respond with ONLY the broadcast commentary sentence, no quotes, no conversationa
   });
 
   // Vite middleware in development, static serve in production
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start';
   if (!isProd) {
     const disableHmr = process.env.DISABLE_HMR === 'true';
     if (disableHmr) {
@@ -1649,7 +1957,9 @@ export class ErrorOverlay extends HTMLElement {}
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = process.env.KAAI_DIST_DIR
+      ? path.resolve(process.env.KAAI_DIST_DIR)
+      : path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {

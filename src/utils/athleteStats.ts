@@ -1,6 +1,11 @@
 import type { Athlete, Bout, Bracket, TournamentState } from '../types';
 import { getBoutRoundLabel } from './arenaSync';
 import {
+  getJoinedRemoteServerUrl,
+  hasActiveBackendServer,
+  resolveApiUrl,
+} from './serverEndpoint';
+import {
   calcAge,
   computeBracketPodium,
   computeDojoMedalTally,
@@ -438,6 +443,8 @@ export function decodeAthleteSnapshot(encoded: string): AthleteProfileStats | nu
 // ==================== QR BASE URL & ROUTING HELPERS ====================
 export function getStoredQrBaseUrl(): string {
   if (typeof window === 'undefined') return DEFAULT_SHARED_QR_BASE_URL;
+  const joinedRemote = getJoinedRemoteServerUrl();
+  if (joinedRemote) return joinedRemote;
   try {
     const saved = window.localStorage.getItem(QR_BASE_URL_STORAGE_KEY);
     if (saved && saved.trim()) return saved.trim().replace(/\/+$/, '');
@@ -461,6 +468,43 @@ export function setStoredQrBaseUrl(url: string): void {
     }
   } catch {
     // ignore storage errors
+  }
+}
+
+export interface LanNetworkInfo {
+  port: number;
+  mode?: 'public' | 'lan';
+  publicUrl?: string | null;
+  tunnelUrl?: string | null;
+  tunnelStatus?: 'idle' | 'starting' | 'online' | 'error';
+  tunnelError?: string | null;
+  lanUrls?: string[];
+  urls: string[];
+  recommendedUrl: string | null;
+}
+
+export function isLocalLoopbackUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return (
+      u.hostname === 'localhost' ||
+      u.hostname === '127.0.0.1' ||
+      u.hostname === '0.0.0.0' ||
+      u.hostname === '::1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchLanNetworkInfo(): Promise<LanNetworkInfo | null> {
+  if (typeof window === 'undefined' || !hasActiveBackendServer()) return null;
+  try {
+    const res = await fetch(resolveApiUrl('/api/network-info'), { cache: 'no-store' });
+    if (!res.ok) return null;
+    return (await res.json()) as LanNetworkInfo;
+  } catch {
+    return null;
   }
 }
 

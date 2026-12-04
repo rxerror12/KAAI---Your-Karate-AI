@@ -6,12 +6,14 @@ import {
   Download,
   FileCode2,
   GitBranch,
+  Globe,
   KeyRound,
   MapPin,
   Minus,
   Plus,
   QrCode,
   RotateCcw,
+  Server,
   ShieldCheck,
   Sliders,
   Smartphone,
@@ -33,6 +35,7 @@ import {
 import type { VoiceControlLocale } from '../utils/voiceCommands';
 import {
   DEFAULT_SHARED_QR_BASE_URL,
+  fetchLanNetworkInfo,
   getStoredQrBaseUrl,
   setStoredQrBaseUrl,
 } from '../utils/athleteStats';
@@ -53,11 +56,14 @@ import { GoogleDriveBackupPanel } from './GoogleDriveBackupPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { updateServerJudgeSettings } from '../utils/judgeSync';
 
+import { getJoinedRemoteServerUrl } from '../utils/serverEndpoint';
+
 interface SettingsViewProps {
   state: TournamentState;
   pendingSync: boolean;
   securityStatus: SecurityStatus;
   onNavigate: (view: ViewId) => void;
+  onOpenServerHub: () => void;
   onOpenSecuritySettings: () => void;
   onOpenFactoryReset: () => void;
   onRestoreBackup: (backup: TournamentState) => Promise<void>;
@@ -69,6 +75,7 @@ export function SettingsView({
   pendingSync,
   securityStatus,
   onNavigate,
+  onOpenServerHub,
   onOpenSecuritySettings,
   onOpenFactoryReset,
   onRestoreBackup,
@@ -80,6 +87,8 @@ export function SettingsView({
   const [newMatName, setNewMatName] = useState('');
   const [downloadingHtml, setDownloadingHtml] = useState(false);
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [lanRecommendedUrl, setLanRecommendedUrl] = useState<string | null>(null);
+  const [publicRecommendedUrl, setPublicRecommendedUrl] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -88,6 +97,16 @@ export function SettingsView({
         setVideoDevices(devices.filter((d) => d.kind === 'videoinput'));
       }).catch(() => {});
     }
+    void fetchLanNetworkInfo().then((info) => {
+      if (info?.publicUrl) {
+        setPublicRecommendedUrl(info.publicUrl);
+      }
+      if (info?.lanUrls && info.lanUrls.length > 0) {
+        setLanRecommendedUrl(info.lanUrls[0]);
+      } else if (info?.recommendedUrl) {
+        setLanRecommendedUrl(info.recommendedUrl);
+      }
+    });
   }, []);
 
   const voiceInfo = getAvailableVoicesInfo();
@@ -219,6 +238,36 @@ export function SettingsView({
         </button>
       </div>
 
+      {/* SECTION 0: MULTIPLAYER SERVER HUB (PUBLIC INTERNET & LAN) */}
+      <section className="rounded-xl bg-[#0F1624] border border-emerald-800/50 p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0 mt-0.5">
+            <Globe className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-white">
+              Multiplayer Server Hub (Public Internet &amp; LAN)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {getJoinedRemoteServerUrl()
+                ? `Connected to remote server: ${getJoinedRemoteServerUrl()}`
+                : publicRecommendedUrl
+                  ? `Public Internet access active (${publicRecommendedUrl}) · LAN: ${lanRecommendedUrl || 'Local'}`
+                  : 'Host this tournament on the public internet (1-click) or local Wi-Fi LAN, or join a remote server.'}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenServerHub}
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+        >
+          <Server className="w-3.5 h-3.5" />
+          Open Server Hub
+        </button>
+      </section>
+
       {/* SECTION 1: QR CHECK-IN & ATHLETE PASSES */}
       <section className="rounded-xl bg-[#0F1624] border border-slate-800 divide-y divide-slate-800">
         <div className="px-6 py-4 flex items-center justify-between gap-4">
@@ -249,6 +298,30 @@ export function SettingsView({
 
         <div className="p-6 grid md:grid-cols-2 gap-6 text-xs">
           <div className="space-y-4">
+            <div className="flex items-start justify-between gap-4 rounded-xl bg-slate-950/60 border border-slate-800 p-3.5">
+              <div>
+                <div className="font-semibold text-slate-200">
+                  Standalone QR Passes (Athletes Page)
+                </div>
+                <div className="text-slate-400 mt-0.5 leading-relaxed">
+                  Off by default since ID Studio embeds athlete Check-In QR codes directly onto ID cards. Turn on to show 6-up QR Passes (PDF) and row QR pass buttons in Athletes.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.qrPassesEnabled}
+                onClick={() => updateSetting('qrPassesEnabled', !settings.qrPassesEnabled)}
+                className={`px-3 py-1.5 rounded-lg font-bold border transition-colors whitespace-nowrap shrink-0 ${
+                  settings.qrPassesEnabled
+                    ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-300'
+                    : 'bg-slate-900 border-slate-700 text-slate-400'
+                }`}
+              >
+                {settings.qrPassesEnabled ? 'On' : 'Off'}
+              </button>
+            </div>
+
             <label className="flex items-start justify-between gap-4 cursor-pointer">
               <div>
                 <div className="font-semibold text-slate-200">
@@ -306,7 +379,25 @@ export function SettingsView({
               placeholder={DEFAULT_SHARED_QR_BASE_URL}
               className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono-tabular focus:outline-none focus:border-blue-500"
             />
-            <div className="flex items-center gap-3 pt-1 text-[11px]">
+            <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px]">
+              {publicRecommendedUrl && (
+                <button
+                  type="button"
+                  onClick={() => handleQrBaseUrlChange(publicRecommendedUrl)}
+                  className="text-emerald-400 hover:text-emerald-300 font-semibold"
+                >
+                  Use Public Internet URL ({publicRecommendedUrl})
+                </button>
+              )}
+              {lanRecommendedUrl && (
+                <button
+                  type="button"
+                  onClick={() => handleQrBaseUrlChange(lanRecommendedUrl)}
+                  className="text-amber-400 hover:text-amber-300 font-semibold"
+                >
+                  Use LAN Wi-Fi URL ({lanRecommendedUrl})
+                </button>
+              )}
               {typeof window !== 'undefined' &&
                 (window.location.protocol === 'http:' ||
                   window.location.protocol === 'https:') && (
@@ -627,7 +718,7 @@ export function SettingsView({
                     AI Live Cam Commentary (Off by default)
                   </div>
                   <p className="text-slate-400 mt-1 leading-relaxed">
-                    Generates AI live play-by-play commentary from camera feeds and overlays WKF fighter intro walkouts on live video.
+                    Generates AI live play-by-play commentary from camera feeds and overlays tournament fighter intro walkouts on live video.
                   </p>
                 </div>
               </div>
@@ -850,7 +941,7 @@ export function SettingsView({
           <div>
             <button
               type="button"
-              onClick={() => onNavigate('highlights')}
+              onClick={() => onNavigate('certificate-studio')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors"
             >
               <Sliders className="w-3.5 h-3.5 text-amber-400" />

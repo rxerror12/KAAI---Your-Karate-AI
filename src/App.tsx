@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Award,
+  CreditCard,
   GitBranch,
   Layers,
   LayoutDashboard,
   MapPin,
   Monitor,
   QrCode,
+  Server,
   Sliders,
   Smartphone,
   Swords,
@@ -23,13 +25,18 @@ import { DivisionsView } from './components/DivisionsView';
 import { HighlightsView } from './components/HighlightsView';
 import { KataCategoryPoolModal } from './components/KataCategoryPoolModal';
 import { KataScoreModal } from './components/KataScoreModal';
+import {
+  MatchWinnerModal,
+  type WinnerAnnouncementData,
+} from './components/MatchWinnerModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { QrCheckInDeskModal } from './components/QrCheckInDeskModal';
 import { ScoreboardView } from './components/ScoreboardView';
 import { SecuritySettingsModal } from './components/SecuritySettingsModal';
 import { AppResetConfirmModal } from './components/AppResetConfirmModal';
 import { PodiumCeremonyModal } from './components/PodiumCeremonyModal';
-import { IdCardGeneratorModal } from './components/IdCardGeneratorModal';
+import { IdStudioView } from './components/IdStudioView';
+import { CertificateStudioView } from './components/CertificateStudioView';
 import { SettingsView } from './components/SettingsView';
 import {
   isTatamiLobbyMode,
@@ -51,6 +58,7 @@ import {
   SpectatorCompanionPage,
 } from './components/SpectatorCompanionPage';
 import { SpectatorCompanionQrModal } from './components/SpectatorCompanionQrModal';
+import { ServerHubModal } from './components/ServerHubModal';
 import { Toast, type ToastType } from './components/Toast';
 import type {
   Bout,
@@ -63,6 +71,7 @@ import type {
   DivisionDiscipline,
   Gender,
   KataJudgingMode,
+  KataPoolScoreEntry,
   ManualBoutEditPayload,
   PodiumSlots,
   SecurityStatus,
@@ -84,6 +93,7 @@ import {
 } from './utils/arenaSync';
 import { isAthleteProfileMode } from './utils/athleteStats';
 import { updateServerJudgeSettings } from './utils/judgeSync';
+import { getJoinedRemoteServerUrl } from './utils/serverEndpoint';
 
 const NAV_GROUPS: Array<{
   title: string;
@@ -104,6 +114,13 @@ const NAV_GROUPS: Array<{
       { id: 'tatami', label: 'Tatami Mats', icon: MapPin },
       { id: 'scoreboard', label: 'Scoreboard', icon: Swords },
       { id: 'highlights', label: 'Highlights', icon: Award },
+    ],
+  },
+  {
+    title: 'Studio',
+    items: [
+      { id: 'id-studio', label: 'ID Studio', icon: CreditCard },
+      { id: 'certificate-studio', label: 'Certificate Studio', icon: Award },
     ],
   },
   {
@@ -165,7 +182,6 @@ function MainTournamentApp() {
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [factoryResetModalOpen, setFactoryResetModalOpen] = useState(false);
   const [podiumModalOpen, setPodiumModalOpen] = useState(false);
-  const [idCardModalOpen, setIdCardModalOpen] = useState(false);
   const [checkInDeskOpen, setCheckInDeskOpen] = useState(false);
   const [companionQrOpen, setCompanionQrOpen] = useState(false);
   const [coachQrTarget, setCoachQrTarget] = useState<{ open: boolean; defaultTatami?: string | null }>({
@@ -174,12 +190,18 @@ function MainTournamentApp() {
   const [judgeQrTarget, setJudgeQrTarget] = useState<{ open: boolean; defaultTatami?: string | null }>({
     open: false,
   });
+  const [serverHubOpen, setServerHubOpen] = useState(false);
+  const [joinedRemoteUrl, setJoinedRemoteUrl] = useState<string | null>(() =>
+    getJoinedRemoteServerUrl(),
+  );
   const [appSettings, setAppSettings] = useState<AppSettings>(() => loadAppSettings());
   const [previewAthleteId, setPreviewAthleteId] = useState<string | null>(null);
   const [tatamiKataTarget, setTatamiKataTarget] = useState<{
     bracketId: string;
     athleteId?: string;
   } | null>(null);
+  const [winnerAnnouncement, setWinnerAnnouncement] =
+    useState<WinnerAnnouncementData | null>(null);
   const [toast, setToast] = useState<{ message: string; type: ToastType } | null>(null);
 
   const notify = useCallback((message: string, type: ToastType = 'info') => {
@@ -287,6 +309,148 @@ function MainTournamentApp() {
 
   function findBoutWithBracket(boutId: string) {
     return findBoutInState(state, boutId);
+  }
+
+  function buildBoutWinnerAnnouncement(
+    updatedState: TournamentState,
+    boutId: string,
+  ): WinnerAnnouncementData | null {
+    const found = findBoutInState(updatedState, boutId);
+    if (!found || !found.bout.winner) return null;
+    const { bout, bracket } = found;
+    const winner = bout.winner!;
+
+    let foundRoundIdx = -1;
+    let foundSlotIdx = -1;
+    for (let rIdx = 0; rIdx < bracket.rounds.length; rIdx++) {
+      const idx = bracket.rounds[rIdx].findIndex((b) => b.id === boutId);
+      if (idx !== -1) {
+        foundRoundIdx = rIdx;
+        foundSlotIdx = idx;
+        break;
+      }
+    }
+
+    const isChampionshipFinal =
+      foundRoundIdx === bracket.rounds.length - 1 && !bout.isThirdPlace;
+
+    let winnerSide: BoutSide | null = null;
+    if (bout.aka && bout.aka.id === winner.id) winnerSide = 'aka';
+    else if (bout.ao && bout.ao.id === winner.id) winnerSide = 'ao';
+
+    const roundLabel = getBoutRoundLabel(bout, bracket.rounds.length);
+    const isKataFlags =
+      bracket.discipline === 'kata' && bout.winReason?.toLowerCase().includes('flag');
+
+    const scoreSummary =
+      bracket.discipline === 'kata' && bout.kataScores
+        ? isKataFlags
+          ? `Flags ${bout.kataScores.aka.totalScore} - ${bout.kataScores.ao.totalScore}`
+          : `AKA ${bout.kataScores.aka.totalScore.toFixed(1)} · AO ${bout.kataScores.ao.totalScore.toFixed(1)}`
+        : `AKA ${bout.akaScore} — AO ${bout.aoScore}`;
+
+    let advancedToLabel = 'Brackets & standings automatically updated.';
+    if (isChampionshipFinal) {
+      advancedToLabel = `${winner.name} crowned ${bracket.divisionName} Champion · Brackets & Podium updated!`;
+    } else if (bout.isThirdPlace) {
+      advancedToLabel = `3rd Place Bronze Match decided · Brackets & Podium updated!`;
+    } else if (foundRoundIdx >= 0 && foundRoundIdx < bracket.rounds.length - 1) {
+      const nextRound = bracket.rounds[foundRoundIdx + 1] ?? [];
+      const nextBout =
+        nextRound.find(
+          (b) => !b.isThirdPlace && b.slotIndex === Math.floor(foundSlotIdx / 2),
+        ) ?? nextRound[Math.floor(foundSlotIdx / 2)];
+      if (nextBout) {
+        const nextRoundLabel = getBoutRoundLabel(nextBout, bracket.rounds.length);
+        advancedToLabel = `${winner.name} advanced to ${nextRoundLabel} (Bout #${nextBout.number}) · Brackets auto-updated`;
+      }
+    }
+
+    const isReadyPlayable = (b: Bout) =>
+      b.id !== boutId &&
+      !b.isBye &&
+      !b.winner &&
+      b.aka &&
+      !b.aka.isBye &&
+      b.ao &&
+      !b.ao.isBye;
+
+    let nextPendingBoutId: string | null = null;
+    let nextPendingLabel: string | null = null;
+
+    // Prefer next playable bout in the same bracket first
+    for (const round of bracket.rounds) {
+      const cand = round.find(isReadyPlayable);
+      if (cand) {
+        nextPendingBoutId = cand.id;
+        nextPendingLabel = `Bout #${cand.number}`;
+        break;
+      }
+    }
+    // Otherwise look across other brackets in the same discipline
+    if (!nextPendingBoutId) {
+      for (const br of updatedState.brackets) {
+        if (br.discipline !== bracket.discipline) continue;
+        if (br.discipline === 'kata' && (br.kataMode ?? 'pool') === 'pool') continue;
+        for (const round of br.rounds) {
+          const cand = round.find(isReadyPlayable);
+          if (cand) {
+            nextPendingBoutId = cand.id;
+            nextPendingLabel = `Bout #${cand.number} (${br.divisionName})`;
+            break;
+          }
+        }
+        if (nextPendingBoutId) break;
+      }
+    }
+
+    return {
+      discipline: bracket.discipline,
+      divisionName: bracket.divisionName,
+      roundLabel,
+      boutNumber: bout.number,
+      winnerName: winner.name,
+      winnerDojo: winner.dojo || undefined,
+      winnerSide,
+      winReason: bout.winReason || 'Winner Declared',
+      scoreSummary,
+      isChampionshipFinal,
+      advancedToLabel,
+      nextPendingBoutId,
+      nextPendingLabel,
+    };
+  }
+
+  function handleKataPoolCompleted(payload: {
+    bracket: Bracket;
+    ranked: KataPoolScoreEntry[];
+  }) {
+    const gold = payload.ranked[0];
+    if (!gold) return;
+    const silver = payload.ranked[1];
+    const bronze = payload.ranked[2];
+    const podiumSummary = [
+      `1st ${gold.name} (${gold.totalScore.toFixed(1)})`,
+      silver ? `2nd ${silver.name} (${silver.totalScore.toFixed(1)})` : null,
+      bronze ? `3rd ${bronze.name} (${bronze.totalScore.toFixed(1)})` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    setWinnerAnnouncement({
+      discipline: 'kata',
+      divisionName: payload.bracket.divisionName,
+      roundLabel: 'Category Pool Final Standings',
+      winnerName: gold.name,
+      winnerDojo: gold.dojo || undefined,
+      winnerSide: null,
+      winReason: 'Kata Category Pool Champion',
+      scoreSummary: `Gold Score: ${gold.totalScore.toFixed(1)}`,
+      isChampionshipFinal: true,
+      advancedToLabel: `Brackets, Top 4 Podium & Medal Tally auto-updated (${podiumSummary})`,
+      nextPendingBoutId: null,
+      nextPendingLabel: null,
+    });
   }
 
   function handleOpenBout(boutId: string) {
@@ -458,9 +622,45 @@ function MainTournamentApp() {
     boutId: string,
     winnerColor: BoutSide,
     reason: string,
+    persistPatch?: Parameters<typeof api.updateBoutState>[1],
   ) {
+    if (persistPatch) {
+      try {
+        const synced = await api.updateBoutState(boutId, persistPatch);
+        applyStateResult(synced, boutId);
+      } catch {
+        // Proceed with declaring winner even if pre-save patch failed
+      }
+    }
     const res = await api.declareBoutWinner(boutId, winnerColor, reason);
     applyStateResult(res, boutId);
+    let announcement = buildBoutWinnerAnnouncement(res.state, boutId);
+    if (!announcement) {
+      const localFound = findBoutInState(state, boutId);
+      const localWinner =
+        localFound && (winnerColor === 'aka' ? localFound.bout.aka : localFound.bout.ao);
+      if (localFound && localWinner) {
+        announcement = {
+          discipline: localFound.bracket.discipline,
+          divisionName: res.divisionName || localFound.bracket.divisionName,
+          roundLabel: getBoutRoundLabel(localFound.bout, localFound.bracket.rounds.length),
+          boutNumber: localFound.bout.number,
+          winnerName: localWinner.name,
+          winnerDojo: localWinner.dojo || undefined,
+          winnerSide: winnerColor,
+          winReason: reason,
+          scoreSummary:
+            localFound.bracket.discipline === 'kumite'
+              ? `AKA ${persistPatch?.akaScore ?? localFound.bout.akaScore} — AO ${persistPatch?.aoScore ?? localFound.bout.aoScore}`
+              : undefined,
+          isChampionshipFinal: Boolean(res.championName),
+          advancedToLabel: 'Brackets & standings automatically updated.',
+        };
+      }
+    }
+    if (announcement) {
+      setWinnerAnnouncement(announcement);
+    }
     if (res.championName) {
       notify(
         `${res.championName} is the champion of ${res.divisionName}!`,
@@ -486,6 +686,10 @@ function MainTournamentApp() {
     const res = await api.saveKataScores(boutId, akaScores, aoScores, options);
     applyStateResult(res, boutId);
     setKataModalTarget(null);
+    const announcement = buildBoutWinnerAnnouncement(res.state, boutId);
+    if (announcement) {
+      setWinnerAnnouncement(announcement);
+    }
     if (res.championName) {
       notify(
         `${res.championName} is the champion of ${res.divisionName}!`,
@@ -818,6 +1022,22 @@ function MainTournamentApp() {
 
             <button
               type="button"
+              onClick={() => setServerHubOpen(true)}
+              title="Host on Public Internet / LAN or Join a Remote Server"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0 border ${
+                joinedRemoteUrl
+                  ? 'text-blue-200 bg-blue-600/20 hover:bg-blue-600/30 border-blue-500/50'
+                  : 'text-emerald-200 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30'
+              }`}
+            >
+              <Server className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {joinedRemoteUrl ? 'Connected Server' : 'Server Hub'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleGenerateBrackets()}
               className="px-4 py-2 text-xs btn-primary-lime rounded-xl transition-all shadow-md whitespace-nowrap shrink-0"
             >
@@ -894,7 +1114,7 @@ function MainTournamentApp() {
                   }}
                   onOpenCheckInDesk={() => setCheckInDeskOpen(true)}
                   onOpenPodium={() => setPodiumModalOpen(true)}
-                  onOpenIdCards={() => setIdCardModalOpen(true)}
+                  onOpenIdCards={() => setActiveView('id-studio')}
                 />
               )}
 
@@ -916,6 +1136,7 @@ function MainTournamentApp() {
                   athletes={state.athletes}
                   state={state}
                   qrCheckInEnabled={appSettings.qrCheckInEnabled}
+                  qrPassesEnabled={appSettings.qrPassesEnabled}
                   defaultQrMode={appSettings.defaultQrMode}
                   onAddAthlete={handleAddAthlete}
                   onUpdateAthlete={handleUpdateAthlete}
@@ -925,7 +1146,7 @@ function MainTournamentApp() {
                   onToggleCheckIn={handleToggleAthleteCheckIn}
                   onOpenInlineProfile={(id) => setPreviewAthleteId(id)}
                   onOpenCheckInDesk={() => setCheckInDeskOpen(true)}
-                  onOpenIdCards={() => setIdCardModalOpen(true)}
+                  onOpenIdCards={() => setActiveView('id-studio')}
                   onGoToDivisions={() => setActiveView('divisions')}
                   onNotify={notify}
                 />
@@ -947,6 +1168,7 @@ function MainTournamentApp() {
                 onUpdateBracketPodium={handleUpdateBracketPodium}
                 onSaveKataPoolEntry={handleSaveKataPoolEntry}
                 onDeleteKataPoolEntry={handleDeleteKataPoolEntry}
+                onKataPoolCompleted={handleKataPoolCompleted}
                 onSetBracketKataMode={handleSetBracketKataMode}
                 onSetBracketTatami={handleSetBracketTatami}
                 onOpenSecuritySettings={() => setSecurityModalOpen(true)}
@@ -974,6 +1196,7 @@ function MainTournamentApp() {
               <ScoreboardView
                 brackets={state.brackets}
                 activeBoutId={activeBoutId}
+                suppressGlobalKeys={Boolean(winnerAnnouncement)}
                 onSelectBout={(boutId) => {
                   const found = findBoutWithBracket(boutId);
                   if (found) {
@@ -1001,6 +1224,7 @@ function MainTournamentApp() {
                 onOpenJudgeQr={(defaultTatami) =>
                   setJudgeQrTarget({ open: true, defaultTatami })
                 }
+                onNotify={notify}
               />
             )}
 
@@ -1012,12 +1236,27 @@ function MainTournamentApp() {
                 />
               )}
 
+              {activeView === 'id-studio' && (
+                <IdStudioView
+                  state={state}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeView === 'certificate-studio' && (
+                <CertificateStudioView
+                  state={state}
+                  onNotify={notify}
+                />
+              )}
+
               {activeView === 'settings' && (
                 <SettingsView
                   state={state}
                   pendingSync={pendingSync}
                   securityStatus={securityStatus}
                   onNavigate={setActiveView}
+                  onOpenServerHub={() => setServerHubOpen(true)}
                   onOpenSecuritySettings={() => setSecurityModalOpen(true)}
                   onOpenFactoryReset={() => setFactoryResetModalOpen(true)}
                   onRestoreBackup={handleRestoreBackup}
@@ -1056,6 +1295,7 @@ function MainTournamentApp() {
         onClose={() => setTatamiKataTarget(null)}
         onSavePoolEntry={handleSaveKataPoolEntry}
         onDeletePoolEntry={handleDeleteKataPoolEntry}
+        onPoolCompleted={handleKataPoolCompleted}
         onNotify={notify}
       />
 
@@ -1155,6 +1395,17 @@ function MainTournamentApp() {
         onNotify={notify}
       />
 
+      {/* MINECRAFT-STYLE MULTIPLAYER SERVER HUB */}
+      <ServerHubModal
+        open={serverHubOpen}
+        onClose={() => setServerHubOpen(false)}
+        onServerChanged={async () => {
+          setJoinedRemoteUrl(getJoinedRemoteServerUrl());
+          await fetchInitialState();
+        }}
+        onNotify={notify}
+      />
+
       {/* FACTORY RESET CONFIRM MODAL */}
       <AppResetConfirmModal
         open={factoryResetModalOpen}
@@ -1178,12 +1429,17 @@ function MainTournamentApp() {
         onNotify={notify}
       />
 
-      {/* WKF ID CARD GENERATOR MODAL */}
-      <IdCardGeneratorModal
-        open={idCardModalOpen}
-        state={state}
-        onClose={() => setIdCardModalOpen(false)}
-        onNotify={notify}
+      {/* UNIVERSAL MATCH WINNER ANNOUNCEMENT MODAL */}
+      <MatchWinnerModal
+        winner={winnerAnnouncement}
+        onLoadNextBout={(nextBoutId) => handleOpenBout(nextBoutId)}
+        onViewBrackets={() => {
+          setTatamiKataTarget(null);
+          setKataModalTarget(null);
+          setProjectedArenaBoutId(null);
+          setActiveView('brackets');
+        }}
+        onClose={() => setWinnerAnnouncement(null)}
       />
     </div>
   );

@@ -19,6 +19,8 @@ export type ViewId =
   | 'tatami'
   | 'scoreboard'
   | 'highlights'
+  | 'id-studio'
+  | 'certificate-studio'
   | 'settings';
 
 interface DashboardViewProps {
@@ -91,7 +93,7 @@ export function DashboardView({
             className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-blue-200 bg-blue-950/60 hover:bg-blue-900/70 border border-blue-700/60 rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
           >
             <UserCheck className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
-            WKF ID Cards
+            ID Studio
           </button>
           {appSettings.qrCheckInEnabled && (
             <button

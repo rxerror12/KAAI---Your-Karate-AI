@@ -1,5 +1,6 @@
 import type { Bout, BoutSide, Bracket } from '../types';
 import type { BoutCrowdHype } from './crowdHype';
+import { hasActiveBackendServer, resolveApiUrl } from './serverEndpoint';
 
 export interface LiveArenaVideoReview {
   side: BoutSide;
@@ -49,6 +50,38 @@ export interface LiveArenaKataState {
   flagScores?: { aka: number; ao: number };
 }
 
+export interface LiveArenaKataPoolStanding {
+  athleteId: string;
+  rank: number;
+  name: string;
+  dojo: string;
+  judgeScores: Array<number | null>;
+  totalScore: number;
+  round2JudgeScores?: Array<number | null>;
+  round2TotalScore?: number;
+  tieBreakReason?: string | null;
+  isUnresolvedTie?: boolean;
+  hasRound2?: boolean;
+}
+
+export interface LiveArenaKataPoolState {
+  divisionName: string;
+  activeAthleteId: string;
+  activeName: string;
+  activeDojo: string;
+  activeOrder: number;
+  totalCompetitors: number;
+  scoredCount: number;
+  allScored: boolean;
+  hasUnresolvedTies: boolean;
+  activeJudgeScores: Array<number | null>;
+  activeTotal: number;
+  activeRound2JudgeScores?: Array<number | null>;
+  activeRound2Total?: number;
+  showRound2?: boolean;
+  standings: LiveArenaKataPoolStanding[];
+}
+
 export interface LiveArenaSnapshot {
   updatedAt: number;
   mode: 'kumite' | 'kata' | 'idle';
@@ -57,6 +90,7 @@ export interface LiveArenaSnapshot {
   roundLabel: string;
   kumite?: LiveArenaKumiteState;
   kata?: LiveArenaKataState;
+  kataPool?: LiveArenaKataPoolState;
   walkout?: LiveArenaWalkoutOverlay | null;
   crowdHype?: BoutCrowdHype | null;
   estimatedStartTime?: string | null;
@@ -76,10 +110,6 @@ function getChannel(): BroadcastChannel | null {
     }
   }
   return channel;
-}
-
-function isStandaloneFile(): boolean {
-  return typeof window !== 'undefined' && window.location.protocol === 'file:';
 }
 
 let activeArenaWindow: Window | null = null;
@@ -246,7 +276,7 @@ let queuedServerSnapshot: LiveArenaSnapshot | null = null;
 let serverPushTimer: number | null = null;
 
 function pushToServer(snapshot: LiveArenaSnapshot): void {
-  if (typeof window === 'undefined' || isStandaloneFile()) return;
+  if (typeof window === 'undefined' || !hasActiveBackendServer()) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const now = Date.now();
@@ -254,7 +284,7 @@ function pushToServer(snapshot: LiveArenaSnapshot): void {
 
   const send = (snap: LiveArenaSnapshot) => {
     lastServerPushAt = Date.now();
-    void fetch('/api/arena-live', {
+    void fetch(resolveApiUrl('/api/arena-live'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(snap),
@@ -397,12 +427,12 @@ export function subscribeLiveArena(
     }
   }, 200);
 
-  // 5. Server polling fallback (for web servers)
+  // 5. Server polling fallback (for web servers and joined multiplayer servers)
   let pollInterval: number | null = null;
-  if (enableServerPoll && !isStandaloneFile()) {
+  if (enableServerPoll && hasActiveBackendServer()) {
     const fetchLatest = async () => {
       try {
-        const res = await fetch('/api/arena-live', { cache: 'no-store' });
+        const res = await fetch(resolveApiUrl('/api/arena-live'), { cache: 'no-store' });
         if (!res.ok) return;
         const data = (await res.json()) as { snapshot?: LiveArenaSnapshot | null };
         if (data.snapshot) emitIfNewer(data.snapshot);

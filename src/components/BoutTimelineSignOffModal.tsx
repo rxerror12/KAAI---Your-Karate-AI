@@ -35,6 +35,20 @@ const SIGNER_ROLES = [
   'Tournament Director',
 ] as const;
 
+function safeFormatTime(dateVal?: string | number | null): string {
+  if (!dateVal) return new Date().toLocaleTimeString();
+  const d = new Date(dateVal);
+  return Number.isNaN(d.getTime())
+    ? new Date().toLocaleTimeString()
+    : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function safeFormatDateTime(dateVal?: string | number | null): string {
+  if (!dateVal) return new Date().toLocaleString();
+  const d = new Date(dateVal);
+  return Number.isNaN(d.getTime()) ? new Date().toLocaleString() : d.toLocaleString();
+}
+
 export function BoutTimelineSignOffModal({
   open,
   bout,
@@ -174,30 +188,23 @@ export function BoutTimelineSignOffModal({
 
   async function handleConfirmSignOff(e: React.FormEvent) {
     e.preventDefault();
-    const cleanName = signedBy.trim();
-    if (!cleanName) {
-      setErrorMsg('Enter the signing official name.');
-      return;
-    }
-    if (!hasInk || !canvasRef.current) {
-      setErrorMsg('Draw the official signature on the signature pad.');
-      return;
-    }
+    const cleanName = signedBy.trim() || role;
 
     setSaving(true);
     setErrorMsg(null);
     try {
-      const dataUrl = canvasRef.current.toDataURL('image/png');
+      const dataUrl =
+        hasInk && canvasRef.current ? canvasRef.current.toDataURL('image/png') : undefined;
       const nextSignOff: BoutSignOff = {
         signedBy: cleanName,
         role,
-        signatureDataUrl: dataUrl,
+        ...(dataUrl ? { signatureDataUrl: dataUrl } : {}),
         signedAt: new Date().toISOString(),
       };
       await onSaveSignOff(nextSignOff);
       setEditingLocked(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not save official sign-off.');
+      setErrorMsg(err instanceof Error ? err.message : 'Could not save official lock.');
     } finally {
       setSaving(false);
     }
@@ -283,11 +290,7 @@ export function BoutTimelineSignOffModal({
           doc.addPage();
           y = 44;
         }
-        const wallTime = new Date(entry.recordedAt).toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        });
+        const wallTime = safeFormatTime(entry.recordedAt);
         const sideTag = entry.side ? `[${entry.side.toUpperCase()}] ` : '';
         const detail = entry.detail ? ` — ${entry.detail}` : '';
         doc.text(
@@ -316,23 +319,28 @@ export function BoutTimelineSignOffModal({
     if (signOff) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(10);
-      doc.text(`Signed By: ${signOff.signedBy} (${signOff.role})`, 52, y + 20);
+      doc.text(`Verified By: ${signOff.signedBy} (${signOff.role})`, 52, y + 20);
       doc.text(
-        `Verified At: ${new Date(signOff.signedAt).toLocaleString()}`,
+        `Locked At: ${safeFormatDateTime(signOff.signedAt)}`,
         52,
         y + 36,
       );
-      try {
-        doc.setFillColor(15, 23, 42);
-        doc.rect(pageWidth - 230, y + 10, 175, 72, 'F');
-        doc.addImage(signOff.signatureDataUrl, 'PNG', pageWidth - 226, y + 12, 167, 68);
-      } catch {
-        // Skip image embed if signature encoding fails
+      if (signOff.signatureDataUrl) {
+        try {
+          doc.setFillColor(15, 23, 42);
+          doc.rect(pageWidth - 230, y + 10, 175, 72, 'F');
+          doc.addImage(signOff.signatureDataUrl, 'PNG', pageWidth - 226, y + 12, 167, 68);
+        } catch {
+          // Skip image embed if signature encoding fails
+        }
+      } else {
+        doc.setFontSize(9);
+        doc.text('Signature: Omitted (Optional)', pageWidth - 210, y + 48);
       }
     } else {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(10);
-      doc.text('Status: Unsigned (Draft Report)', 52, y + 24);
+      doc.text('Status: Unlocked (Optional Sign-Off)', 52, y + 24);
     }
 
     doc.save(`Bout_${bout.number}_Official_Report.pdf`);
@@ -359,12 +367,16 @@ export function BoutTimelineSignOffModal({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 id="bout-timeline-signoff-title" className="text-base font-extrabold text-white">
-                  Bout #{bout.number} Timeline &amp; Official Referee Sign-Off
+                  Bout #{bout.number} Timeline &amp; Optional Sign-Off
                 </h2>
-                {signOff && (
+                {signOff ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-extrabold uppercase">
                     <ShieldCheck className="w-3 h-3" />
-                    Signed &amp; Locked
+                    {signOff.signatureDataUrl ? 'Signed & Locked' : 'Timestamp Locked'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold uppercase">
+                    Optional
                   </span>
                 )}
               </div>
@@ -417,11 +429,7 @@ export function BoutTimelineSignOffModal({
                 </div>
               ) : (
                 timeline.map((ev) => {
-                  const wall = new Date(ev.recordedAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                  });
+                  const wall = safeFormatTime(ev.recordedAt);
                   return (
                     <div
                       key={ev.id}
@@ -459,11 +467,14 @@ export function BoutTimelineSignOffModal({
             </div>
           </div>
 
-          {/* RIGHT: TOUCHSCREEN OFFICIAL SIGNATURE PAD */}
+          {/* RIGHT: OPTIONAL OFFICIAL TIMESTAMP LOCK & SIGNATURE PAD */}
           <div className="lg:col-span-6 space-y-4">
-            <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-              <FileSignature className="w-4 h-4 text-emerald-400" />
-              Official Referee / Tatami Chief Sign-Off
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                <FileSignature className="w-4 h-4 text-emerald-400" />
+                Official Timestamp &amp; Sign-Off (Optional)
+              </div>
+              <span className="text-[11px] text-slate-400">Not required to complete bout</span>
             </div>
 
             {signOff && !editingLocked ? (
@@ -471,18 +482,26 @@ export function BoutTimelineSignOffModal({
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 text-emerald-300 font-bold text-sm">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    Official Report Verified &amp; Signed
+                    {signOff.signatureDataUrl
+                      ? 'Official Report Signed & Locked'
+                      : 'Timestamp Locked (Signature Omitted)'}
                   </div>
                   <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
                 </div>
 
-                <div className="rounded-lg bg-[#090E1A] border border-slate-800 p-2 flex items-center justify-center">
-                  <img
-                    src={signOff.signatureDataUrl}
-                    alt={`Signature of ${signOff.signedBy}`}
-                    className="max-h-40 w-auto object-contain"
-                  />
-                </div>
+                {signOff.signatureDataUrl ? (
+                  <div className="rounded-lg bg-[#090E1A] border border-slate-800 p-2 flex items-center justify-center">
+                    <img
+                      src={signOff.signatureDataUrl}
+                      alt={`Signature of ${signOff.signedBy}`}
+                      className="max-h-40 w-auto object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="rounded-lg bg-[#090E1A]/70 border border-dashed border-slate-800 px-3 py-5 text-center text-xs text-slate-400">
+                    Locked without handwritten signature (signature is optional).
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2">
@@ -496,7 +515,7 @@ export function BoutTimelineSignOffModal({
                 </div>
 
                 <div className="text-[11px] text-slate-400 font-mono-tabular">
-                  Signed At: {new Date(signOff.signedAt).toLocaleString()}
+                  Locked At: {safeFormatDateTime(signOff.signedAt)}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-900/50">
@@ -506,7 +525,7 @@ export function BoutTimelineSignOffModal({
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200"
                   >
                     <Unlock className="w-3.5 h-3.5" />
-                    Re-Sign
+                    Update / Re-Sign
                   </button>
                   <button
                     type="button"
@@ -514,7 +533,7 @@ export function BoutTimelineSignOffModal({
                     onClick={() => void handleClearSavedSignOff()}
                     className="px-3 py-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-700/60 text-xs font-semibold text-rose-200"
                   >
-                    Remove Signature
+                    Unlock / Clear
                   </button>
                 </div>
               </div>
@@ -529,14 +548,14 @@ export function BoutTimelineSignOffModal({
                       htmlFor="signoff-name"
                       className="block text-[11px] font-semibold text-slate-300 mb-1"
                     >
-                      Official Name *
+                      Official Name (Optional)
                     </label>
                     <input
                       id="signoff-name"
                       type="text"
                       value={signedBy}
                       onChange={(e) => setSignedBy(e.target.value)}
-                      placeholder="e.g. Sensei K. Sato"
+                      placeholder="Optional — defaults to role"
                       className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-emerald-500"
                     />
                   </div>
@@ -566,7 +585,7 @@ export function BoutTimelineSignOffModal({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[11px] font-semibold text-slate-300">
-                      Touchscreen / Mouse Signature Pad *
+                      Touchscreen / Mouse Signature Pad (Optional)
                     </span>
                     <button
                       type="button"
@@ -591,7 +610,7 @@ export function BoutTimelineSignOffModal({
                     />
                   </div>
                   <p className="text-[10px] text-slate-500 mt-1">
-                    Sign using touch, stylus, or mouse above line.
+                    Optional: draw signature above line, or lock timestamp directly without signing.
                   </p>
                 </div>
 
@@ -617,7 +636,11 @@ export function BoutTimelineSignOffModal({
                     className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-extrabold transition-colors"
                   >
                     <Lock className="w-3.5 h-3.5" />
-                    {saving ? 'Saving...' : 'Sign & Lock Official Report'}
+                    {saving
+                      ? 'Saving...'
+                      : hasInk
+                        ? 'Sign & Lock Report'
+                        : 'Lock Timestamp (No Signature)'}
                   </button>
                 </div>
               </form>

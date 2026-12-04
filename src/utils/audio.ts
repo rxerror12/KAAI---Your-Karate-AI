@@ -83,10 +83,11 @@ export function playAtoshiBarakuBeep(): void {
 }
 
 /**
- * Sustained horn/buzzer signaling end of regulation time.
+ * Sustained two-pulse horn/beep signaling end of a round or bout.
  */
 export function playTimeUpBuzzer(): void {
-  playTone(587.33, 750, 0, 0.32, 'sawtooth');
+  playTone(880, 220, 0, 0.34, 'sawtooth');
+  playTone(587.33, 560, 0.24, 0.36, 'sawtooth');
 }
 
 /**

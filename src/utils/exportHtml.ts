@@ -1,4 +1,5 @@
 import type { TournamentState } from '../types';
+import { hasActiveBackendServer, resolveApiUrl } from './serverEndpoint';
 
 function escapeJsonForInlineScript(value: unknown): string {
   return JSON.stringify(value)
@@ -57,13 +58,13 @@ export async function downloadStandaloneAppHtml(state: TournamentState): Promise
   const mm = String(now.getMinutes()).padStart(2, '0');
   const filename = `kaai-karate-tournament-${dateStamp}-${hh}${mm}.html`;
 
-  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+  if (!hasActiveBackendServer()) {
     const html = exportFromCurrentStandaloneDocument(state);
     triggerHtmlDownload(html, filename);
     return;
   }
 
-  const res = await fetch('/api/export-html', {
+  const res = await fetch(resolveApiUrl('/api/export-html'), {
     method: 'POST',
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },

@@ -4,6 +4,7 @@ import {
   Bell,
   Camera,
   CameraOff,
+  CheckCircle2,
   Clapperboard,
   ExternalLink,
   FileSignature,
@@ -15,6 +16,7 @@ import {
   Pause,
   Play,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -92,35 +94,41 @@ import {
   VideoReplayModal,
 } from './VideoReplayModal';
 
+type BoutStatePatch = {
+  akaScore?: number;
+  aoScore?: number;
+  akaPenalties?: number;
+  aoPenalties?: number;
+  akaSenshu?: boolean;
+  aoSenshu?: boolean;
+  durationSeconds?: number;
+  remainingSeconds?: number;
+  pointGap?: number;
+  atoshiBarakuSeconds?: number;
+  tieBreakRound?: number;
+  akaIppons?: number;
+  aoIppons?: number;
+  status?: 'pending' | 'in_progress' | 'completed';
+  timeline?: BoutTimelineEntry[];
+  officialSignOff?: BoutSignOff | null;
+};
+
 interface ScoreboardViewProps {
   brackets: Bracket[];
   activeBoutId: string | null;
   onSelectBout: (boutId: string) => void;
-  onPersistBoutState: (
+  onPersistBoutState: (boutId: string, patch: BoutStatePatch) => Promise<void>;
+  onDeclareWinner: (
     boutId: string,
-    patch: {
-      akaScore?: number;
-      aoScore?: number;
-      akaPenalties?: number;
-      aoPenalties?: number;
-      akaSenshu?: boolean;
-      aoSenshu?: boolean;
-      durationSeconds?: number;
-      remainingSeconds?: number;
-      pointGap?: number;
-      atoshiBarakuSeconds?: number;
-      tieBreakRound?: number;
-      akaIppons?: number;
-      aoIppons?: number;
-      status?: 'pending' | 'in_progress' | 'completed';
-      timeline?: BoutTimelineEntry[];
-      officialSignOff?: BoutSignOff | null;
-    },
+    winnerColor: BoutSide,
+    reason: string,
+    persistPatch?: BoutStatePatch,
   ) => Promise<void>;
-  onDeclareWinner: (boutId: string, winnerColor: BoutSide, reason: string) => Promise<void>;
   onResetBout: (boutId: string) => Promise<void>;
   onOpenCoachQr?: (defaultTatami?: string | null) => void;
   onOpenJudgeQr?: (defaultTatami?: string | null) => void;
+  onNotify?: (message: string, type: 'success' | 'error' | 'info') => void;
+  suppressGlobalKeys?: boolean;
 }
 
 interface IndexedBout {
@@ -160,6 +168,8 @@ export function ScoreboardView({
   onResetBout,
   onOpenCoachQr,
   onOpenJudgeQr,
+  onNotify,
+  suppressGlobalKeys = false,
 }: ScoreboardViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'pending' | 'completed' | 'all'>('pending');
@@ -271,15 +281,25 @@ export function ScoreboardView({
   const [boutTimeline, setBoutTimeline] = useState<BoutTimelineEntry[]>([]);
   const [officialSignOff, setOfficialSignOff] = useState<BoutSignOff | null>(null);
   const [timelineModalOpen, setTimelineModalOpen] = useState(false);
+  const [manualUpdatingBout, setManualUpdatingBout] = useState(false);
+  const [manualUpdatedRecently, setManualUpdatedRecently] = useState(false);
   const boutTimelineRef = useRef<BoutTimelineEntry[]>([]);
+  const manualUpdateTimerRef = useRef<number | null>(null);
 
   const seenCoachReqIdsRef = useRef<Set<string>>(new Set());
   const coachHydratedRef = useRef(false);
   const processedConsensusIdsRef = useRef<Set<string>>(new Set());
+  const pausedJudgeTapIdsRef = useRef<Set<string>>(new Set());
   const judgeHydratedRef = useRef(false);
+  const judgeTapsHydratedRef = useRef(false);
+  const timerRunningRef = useRef(timerRunning);
+  timerRunningRef.current = timerRunning;
+  const ttsEnabledRef = useRef(ttsEnabled);
+  ttsEnabledRef.current = ttsEnabled;
   const handleScoreChangeRef = useRef<(side: BoutSide, delta: number) => Promise<void>>(
     async () => {},
   );
+  const handlePauseTimerRef = useRef<(skipSpeech?: boolean) => Promise<void>>(async () => {});
   const judgeConsensusBannerTimerRef = useRef<number | null>(null);
   const loadedBoutIdRef = useRef<string | null>(null);
   const lastBoutSyncKeyRef = useRef<string>('');
@@ -289,6 +309,21 @@ export function ScoreboardView({
   const senshuLostInAtoshiRef = useRef<{ aka: boolean; ao: boolean }>({
     aka: false,
     ao: false,
+  });
+  const liveBoutStateRef = useRef({
+    akaScore: 0,
+    aoScore: 0,
+    akaPenalties: 0,
+    aoPenalties: 0,
+    akaSenshu: false,
+    aoSenshu: false,
+    akaIppons: 0,
+    aoIppons: 0,
+    tieBreakRound: 1,
+    durationSeconds: 120,
+    remainingSeconds: 120,
+    pointGap: 8,
+    atoshiBarakuSeconds: 15,
   });
   const walkoutTimerRef = useRef<number | null>(null);
   const reviewTimerRef = useRef<number | null>(null);
@@ -391,26 +426,47 @@ export function ScoreboardView({
         voiceUndoStackRef.current = [];
         setVoiceUndoCount(0);
       }
+      const initTieBreakRound =
+        bout.tieBreakRound && bout.tieBreakRound >= 2 ? bout.tieBreakRound : 1;
+      const initIpponsAka = bout.akaIppons ?? 0;
+      const initIpponsAo = bout.aoIppons ?? 0;
+      const dur = bout.durationSeconds || 120;
+      const rem = bout.remainingSeconds ?? dur;
+      const gap = bout.pointGap ?? 8;
+      const ab = bout.atoshiBarakuSeconds ?? 15;
+
+      liveBoutStateRef.current = {
+        akaScore: bout.akaScore,
+        aoScore: bout.aoScore,
+        akaPenalties: bout.akaPenalties,
+        aoPenalties: bout.aoPenalties,
+        akaSenshu: bout.akaSenshu,
+        aoSenshu: bout.aoSenshu,
+        akaIppons: initIpponsAka,
+        aoIppons: initIpponsAo,
+        tieBreakRound: initTieBreakRound,
+        durationSeconds: dur,
+        remainingSeconds: rem,
+        pointGap: gap,
+        atoshiBarakuSeconds: ab,
+      };
+
       setAkaScore(bout.akaScore);
       setAoScore(bout.aoScore);
       setAkaPenalties(bout.akaPenalties);
       setAoPenalties(bout.aoPenalties);
       setAkaSenshu(bout.akaSenshu);
       setAoSenshu(bout.aoSenshu);
-      setAkaIppons(bout.akaIppons ?? 0);
-      setAoIppons(bout.aoIppons ?? 0);
-      setTieBreakRound(bout.tieBreakRound && bout.tieBreakRound >= 2 ? bout.tieBreakRound : 1);
-      const dur = bout.durationSeconds || 120;
+      setAkaIppons(initIpponsAka);
+      setAoIppons(initIpponsAo);
+      setTieBreakRound(initTieBreakRound);
       setDurationSeconds(dur);
       setCustomMinutes(String(Math.floor(dur / 60)));
       setCustomSeconds(String(dur % 60).padStart(2, '0'));
-      const rem = bout.remainingSeconds ?? dur;
       setRemainingSeconds(rem);
       setHasStartedOnce(rem < dur || bout.status === 'in_progress');
-      const gap = bout.pointGap ?? 8;
       setPointGap(gap);
       setCustomPointGapInput(String(gap));
-      const ab = bout.atoshiBarakuSeconds ?? 15;
       setAtoshiBarakuSeconds(ab);
       atoshiTriggeredRef.current = rem <= ab;
       const hydratedTimeline = Array.isArray(bout.timeline) ? bout.timeline : [];
@@ -422,6 +478,9 @@ export function ScoreboardView({
       }
     }
   }, [activeEntry, timerRunning, clearReplayBuffer]);
+
+  // Keep synchronous ref synced whenever remainingSeconds ticks down
+  liveBoutStateRef.current.remainingSeconds = remainingSeconds;
 
   function recordTimelineEvents(
     entries: Array<{
@@ -600,6 +659,8 @@ export function ScoreboardView({
       setJudgeConsensusBanner(null);
       setJudgeWsConnected(false);
       judgeHydratedRef.current = false;
+      judgeTapsHydratedRef.current = false;
+      pausedJudgeTapIdsRef.current.clear();
       return;
     }
 
@@ -607,6 +668,65 @@ export function ScoreboardView({
     const activeBoutIdVal = activeEntry?.bout.id ?? null;
     const activeMat = activeEntry?.bracket.tatami ?? null;
     const isCompletedBout = Boolean(activeEntry?.bout.winner);
+
+    const showJudgeBanner = (msg: string) => {
+      setJudgeConsensusBanner(msg);
+      if (judgeConsensusBannerTimerRef.current !== null) {
+        window.clearTimeout(judgeConsensusBannerTimerRef.current);
+      }
+      judgeConsensusBannerTimerRef.current = window.setTimeout(() => {
+        setJudgeConsensusBanner(null);
+      }, 4200);
+    };
+
+    const pauseClockForJudgeSync = (speakYame: boolean) => {
+      if (!timerRunningRef.current || isCompletedBout || resolvingRef.current) return false;
+      timerRunningRef.current = false;
+      setTimerRunning(false);
+      playVoiceAckTone('clock');
+      if (speakYame) {
+        speakRefereeCommand('Yame', ttsEnabledRef.current);
+      }
+      void handlePauseTimerRef.current(true);
+      return true;
+    };
+
+    const checkMultiJudgeVotePause = (taps: JudgePointTap[]) => {
+      if (cancelled) return;
+      if (!judgeTapsHydratedRef.current) {
+        judgeTapsHydratedRef.current = true;
+        taps.forEach((t) => pausedJudgeTapIdsRef.current.add(t.id));
+        return;
+      }
+      if (!appSettings.twoSecondSyncRuleEnabled || !activeBoutIdVal || isCompletedBout) return;
+
+      const now = Date.now();
+      const recentRelevant = taps
+        .filter(
+          (t) =>
+            now - t.createdAt <= 5000 &&
+            (!t.boutId || t.boutId === activeBoutIdVal) &&
+            (!activeMat || !t.tatami || t.tatami === activeMat),
+        )
+        .sort((a, b) => b.createdAt - a.createdAt);
+
+      if (recentRelevant.length < 2) return;
+      const latestAt = recentRelevant[0].createdAt;
+      const windowTaps = recentRelevant.filter((t) => latestAt - t.createdAt <= 2000);
+      const distinctSlots = Array.from(new Set<JudgeSlot>(windowTaps.map((t) => t.judgeSlot))).sort(
+        (a, b) => a - b,
+      );
+      const hasUnseenTap = windowTaps.some((t) => !pausedJudgeTapIdsRef.current.has(t.id));
+
+      if (distinctSlots.length >= 2 && hasUnseenTap) {
+        windowTaps.forEach((t) => pausedJudgeTapIdsRef.current.add(t.id));
+        if (pauseClockForJudgeSync(true)) {
+          showJudgeBanner(
+            `2+ Judges Voted (J${distinctSlots.join(' + J')}) — Match Clock Paused (Yame)`,
+          );
+        }
+      }
+    };
 
     const processConsensusList = (
       list: Array<{
@@ -618,6 +738,7 @@ export function ScoreboardView({
         judgeSlots: JudgeSlot[];
         triggeredAt: number;
       }>,
+      tapsSnapshot?: JudgePointTap[],
     ) => {
       if (cancelled) return;
       if (!judgeHydratedRef.current) {
@@ -636,17 +757,18 @@ export function ScoreboardView({
         if (c.boutId && c.boutId !== activeBoutIdVal) continue;
         if (activeMat && c.tatami && activeMat !== c.tatami) continue;
 
+        if (tapsSnapshot) {
+          tapsSnapshot
+            .filter((t) => t.consumedByConsensusId === c.id)
+            .forEach((t) => pausedJudgeTapIdsRef.current.add(t.id));
+        }
+
+        const wasPaused = pauseClockForJudgeSync(true);
         const ptName = c.points === 3 ? 'Ippon' : c.points === 2 ? 'Waza-ari' : 'Yuko';
         playVoiceAckTone(c.side);
-        setJudgeConsensusBanner(
-          `2-Second Sync Confirmed: J${c.judgeSlots.join(' + J')} → ${c.side.toUpperCase()} +${c.points} ${ptName}`,
+        showJudgeBanner(
+          `2-Second Sync Confirmed: J${c.judgeSlots.join(' + J')} → ${c.side.toUpperCase()} +${c.points} ${ptName}${wasPaused ? ' · Clock Paused (Yame)' : ''}`,
         );
-        if (judgeConsensusBannerTimerRef.current !== null) {
-          window.clearTimeout(judgeConsensusBannerTimerRef.current);
-        }
-        judgeConsensusBannerTimerRef.current = window.setTimeout(() => {
-          setJudgeConsensusBanner(null);
-        }, 4200);
         void handleScoreChangeRef.current(c.side, c.points);
       }
     };
@@ -665,7 +787,8 @@ export function ScoreboardView({
         if (!res || cancelled) return;
         setJudgeTaps(res.taps);
         syncHantei(res.hanteiVotes);
-        processConsensusList(res.consensuses);
+        processConsensusList(res.consensuses, res.taps);
+        checkMultiJudgeVotePause(res.taps);
       } catch {
         // ignore transient offline errors
       }
@@ -677,16 +800,19 @@ export function ScoreboardView({
         if (cancelled) return;
         setJudgeTaps(taps);
         syncHantei(hanteiVotes);
-        processConsensusList(consensuses);
+        processConsensusList(consensuses, taps);
+        checkMultiJudgeVotePause(taps);
       },
       onTap: ({ consensus, taps, consensuses }) => {
         if (cancelled) return;
         setJudgeTaps(taps);
-        processConsensusList(consensus ? [consensus, ...consensuses] : consensuses);
+        processConsensusList(consensus ? [consensus, ...consensuses] : consensuses, taps);
+        checkMultiJudgeVotePause(taps);
       },
       onHanteiUpdated: (votes) => syncHantei(votes),
       onCleared: ({ taps, hanteiVotes }) => {
         if (cancelled) return;
+        pausedJudgeTapIdsRef.current.clear();
         setJudgeTaps(taps);
         syncHantei(hanteiVotes);
       },
@@ -754,7 +880,7 @@ export function ScoreboardView({
     }
   }, [remainingSeconds, timerRunning, activeEntry, atoshiBarakuSeconds, ttsEnabled]);
 
-  // Handle running clock reaching 0 -> automatic tie-breaks -> Round 2 -> Hantei
+  // Handle running clock reaching 0 -> automatic tie-breaks -> Hantei (or optional Round 2)
   useEffect(() => {
     if (
       !activeEntry ||
@@ -768,100 +894,81 @@ export function ScoreboardView({
     if (remainingSeconds === 0 && !timerRunning && clockExpiredRef.current) {
       clockExpiredRef.current = false;
       const boutId = activeEntry.bout.id;
-      const roundPrefix = tieBreakRound >= 2 ? `R${tieBreakRound} ` : '';
+      const live = liveBoutStateRef.current;
+      const roundPrefix = live.tieBreakRound >= 2 ? `R${live.tieBreakRound} ` : '';
       playTimeUpBuzzer();
 
       const resolveWithWinner = (side: BoutSide, reason: string) => {
         resolvingRef.current = true;
-        speakRefereeCommand('Sore Made', ttsEnabled);
+        speakRefereeCommand(
+          side === 'aka' ? 'Sore Made. Aka no Kachi' : 'Sore Made. Ao no Kachi',
+          ttsEnabled,
+        );
         const nextTimeline = recordTimelineEvents([
           {
             action: `Winner: ${side.toUpperCase()} (${reason})`,
             side,
-            detail: `Final Score ${akaScore} - ${aoScore}`,
+            detail: `Final Score ${live.akaScore} - ${live.aoScore}`,
             remainingSec: 0,
           },
         ]);
-        void onPersistBoutState(boutId, {
-          akaScore,
-          aoScore,
-          akaPenalties,
-          aoPenalties,
-          akaSenshu,
-          aoSenshu,
-          akaIppons,
-          aoIppons,
-          tieBreakRound,
-          durationSeconds,
+        const finalPatch: BoutStatePatch = {
+          akaScore: live.akaScore,
+          aoScore: live.aoScore,
+          akaPenalties: live.akaPenalties,
+          aoPenalties: live.aoPenalties,
+          akaSenshu: live.akaSenshu,
+          aoSenshu: live.aoSenshu,
+          akaIppons: live.akaIppons,
+          aoIppons: live.aoIppons,
+          tieBreakRound: live.tieBreakRound,
+          durationSeconds: live.durationSeconds,
           remainingSeconds: 0,
-          pointGap,
-          atoshiBarakuSeconds,
+          pointGap: live.pointGap,
+          atoshiBarakuSeconds: live.atoshiBarakuSeconds,
           timeline: nextTimeline,
-        })
-          .then(() => onDeclareWinner(boutId, side, reason))
-          .catch(() => {
-            resolvingRef.current = false;
-          });
+        };
+        void onDeclareWinner(boutId, side, reason, finalPatch).catch((err) => {
+          resolvingRef.current = false;
+          onNotify?.(
+            err instanceof Error ? err.message : 'Failed to declare match winner.',
+            'error',
+          );
+        });
       };
 
-      if (akaScore > aoScore) {
+      if (live.akaScore > live.aoScore) {
         resolveWithWinner('aka', `${roundPrefix}Points`);
-      } else if (aoScore > akaScore) {
+      } else if (live.aoScore > live.akaScore) {
         resolveWithWinner('ao', `${roundPrefix}Points`);
-      } else if (akaSenshu) {
+      } else if (live.akaSenshu) {
         resolveWithWinner('aka', `${roundPrefix}Senshu`);
-      } else if (aoSenshu) {
+      } else if (live.aoSenshu) {
         resolveWithWinner('ao', `${roundPrefix}Senshu`);
-      } else if (akaPenalties !== aoPenalties) {
-        const winnerSide: BoutSide = akaPenalties < aoPenalties ? 'aka' : 'ao';
+      } else if (live.akaPenalties !== live.aoPenalties) {
+        const winnerSide: BoutSide = live.akaPenalties < live.aoPenalties ? 'aka' : 'ao';
         resolveWithWinner(winnerSide, `${roundPrefix}Tie-Break: Fewer Penalties`);
-      } else if (akaIppons !== aoIppons) {
-        const winnerSide: BoutSide = akaIppons > aoIppons ? 'aka' : 'ao';
+      } else if (live.akaIppons !== live.aoIppons) {
+        const winnerSide: BoutSide = live.akaIppons > live.aoIppons ? 'aka' : 'ao';
         resolveWithWinner(winnerSide, `${roundPrefix}Tie-Break: Most Ippons`);
-      } else if (tieBreakRound < 2) {
-        // Complete tie on Points, Senshu, Penalties, and Ippons -> launch Round 2 (Sai-Shiai)
-        const nextRound = 2;
-        const round2Clock = Math.min(60, durationSeconds || 60);
-        setTieBreakRound(nextRound);
-        setRemainingSeconds(round2Clock);
-        atoshiTriggeredRef.current = round2Clock <= atoshiBarakuSeconds;
-        setTieBreakNotice(
-          'Regulation & all automatic tie-breakers (Senshu, Penalties, Ippons) are tied — Round 2 (Tie-Break) started.',
-        );
-        speakRefereeCommand('Sore Made. Hikiwake. Round 2', ttsEnabled);
-        void onPersistBoutState(boutId, {
-          akaScore,
-          aoScore,
-          akaPenalties,
-          aoPenalties,
-          akaSenshu,
-          aoSenshu,
-          akaIppons,
-          aoIppons,
-          tieBreakRound: nextRound,
-          durationSeconds,
-          remainingSeconds: round2Clock,
-          pointGap,
-          atoshiBarakuSeconds,
-          status: 'in_progress',
-        });
       } else {
-        speakRefereeCommand('Sore Made', ttsEnabled);
+        speakRefereeCommand('Sore Made. Hantei', ttsEnabled);
         void onPersistBoutState(boutId, {
-          akaScore,
-          aoScore,
-          akaPenalties,
-          aoPenalties,
-          akaSenshu,
-          aoSenshu,
-          akaIppons,
-          aoIppons,
-          tieBreakRound,
-          durationSeconds,
+          akaScore: live.akaScore,
+          aoScore: live.aoScore,
+          akaPenalties: live.akaPenalties,
+          aoPenalties: live.aoPenalties,
+          akaSenshu: live.akaSenshu,
+          aoSenshu: live.aoSenshu,
+          akaIppons: live.akaIppons,
+          aoIppons: live.aoIppons,
+          tieBreakRound: live.tieBreakRound,
+          durationSeconds: live.durationSeconds,
           remainingSeconds: 0,
-          pointGap,
-          atoshiBarakuSeconds,
-        });
+          pointGap: live.pointGap,
+          atoshiBarakuSeconds: live.atoshiBarakuSeconds,
+        }).catch(() => {});
+        setHanteiVotes(Array(5).fill(null));
         setShowHanteiModal(true);
       }
     }
@@ -869,21 +976,10 @@ export function ScoreboardView({
     remainingSeconds,
     timerRunning,
     activeEntry,
-    akaScore,
-    aoScore,
-    akaPenalties,
-    aoPenalties,
-    akaSenshu,
-    aoSenshu,
-    akaIppons,
-    aoIppons,
-    tieBreakRound,
-    durationSeconds,
-    pointGap,
-    atoshiBarakuSeconds,
     ttsEnabled,
     onDeclareWinner,
     onPersistBoutState,
+    onNotify,
   ]);
 
   const activeRoundClock =
@@ -894,52 +990,64 @@ export function ScoreboardView({
     clockExpiredRef.current = false;
     setTimerRunning(false);
     setShowHanteiModal(false);
-    const nextRound = Math.max(2, tieBreakRound + 1);
-    const round2Clock = Math.min(60, durationSeconds || 60);
+    const live = liveBoutStateRef.current;
+    const nextRound = Math.max(2, live.tieBreakRound + 1);
+    const round2Clock = Math.min(60, live.durationSeconds || 60);
+    liveBoutStateRef.current = {
+      ...live,
+      tieBreakRound: nextRound,
+      remainingSeconds: round2Clock,
+    };
     setTieBreakRound(nextRound);
     setRemainingSeconds(round2Clock);
     setHasStartedOnce(false);
-    atoshiTriggeredRef.current = round2Clock <= atoshiBarakuSeconds;
+    atoshiTriggeredRef.current = round2Clock <= live.atoshiBarakuSeconds;
     setTieBreakNotice(`Round ${nextRound} (Tie-Break) ready — press Start (Shobu Hajime) when competitors are set.`);
     speakRefereeCommand(`Round ${nextRound}`, ttsEnabled);
-    await onPersistBoutState(activeEntry.bout.id, {
-      akaScore,
-      aoScore,
-      akaPenalties,
-      aoPenalties,
-      akaSenshu,
-      aoSenshu,
-      akaIppons,
-      aoIppons,
-      tieBreakRound: nextRound,
-      durationSeconds,
-      remainingSeconds: round2Clock,
-      pointGap,
-      atoshiBarakuSeconds,
-      status: 'in_progress',
-    });
+    try {
+      await onPersistBoutState(activeEntry.bout.id, {
+        akaScore: live.akaScore,
+        aoScore: live.aoScore,
+        akaPenalties: live.akaPenalties,
+        aoPenalties: live.aoPenalties,
+        akaSenshu: live.akaSenshu,
+        aoSenshu: live.aoSenshu,
+        akaIppons: live.akaIppons,
+        aoIppons: live.aoIppons,
+        tieBreakRound: nextRound,
+        durationSeconds: live.durationSeconds,
+        remainingSeconds: round2Clock,
+        pointGap: live.pointGap,
+        atoshiBarakuSeconds: live.atoshiBarakuSeconds,
+        status: 'in_progress',
+      });
+    } catch {
+      // ignore non-fatal sync error
+    }
   }
 
   async function handleScoreChange(side: BoutSide, delta: number) {
     if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
+    warmUpAudioContext();
     const boutId = activeEntry.bout.id;
+    const live = liveBoutStateRef.current;
 
-    const nextAka = side === 'aka' ? Math.max(0, akaScore + delta) : akaScore;
-    const nextAo = side === 'ao' ? Math.max(0, aoScore + delta) : aoScore;
+    const nextAka = side === 'aka' ? Math.max(0, live.akaScore + delta) : live.akaScore;
+    const nextAo = side === 'ao' ? Math.max(0, live.aoScore + delta) : live.aoScore;
     const ipponAdjust = delta === 3 ? 1 : delta === -3 ? -1 : 0;
-    const nextAkaIppons = side === 'aka' ? Math.max(0, akaIppons + ipponAdjust) : akaIppons;
-    const nextAoIppons = side === 'ao' ? Math.max(0, aoIppons + ipponAdjust) : aoIppons;
+    const nextAkaIppons = side === 'aka' ? Math.max(0, live.akaIppons + ipponAdjust) : live.akaIppons;
+    const nextAoIppons = side === 'ao' ? Math.max(0, live.aoIppons + ipponAdjust) : live.aoIppons;
 
     // Auto-award Senshu (S) to whoever scores the first unopposed point (0-0 -> first point)
-    let nextAkaSenshu = akaSenshu;
-    let nextAoSenshu = aoSenshu;
+    let nextAkaSenshu = live.akaSenshu;
+    let nextAoSenshu = live.aoSenshu;
     let senshuAutoAwarded = false;
     if (
       delta > 0 &&
-      akaScore === 0 &&
-      aoScore === 0 &&
-      !akaSenshu &&
-      !aoSenshu &&
+      live.akaScore === 0 &&
+      live.aoScore === 0 &&
+      !live.akaSenshu &&
+      !live.aoSenshu &&
       !senshuLostInAtoshiRef.current[side]
     ) {
       if (side === 'aka') nextAkaSenshu = true;
@@ -948,6 +1056,16 @@ export function ScoreboardView({
       setAkaSenshu(nextAkaSenshu);
       setAoSenshu(nextAoSenshu);
     }
+
+    liveBoutStateRef.current = {
+      ...live,
+      akaScore: nextAka,
+      aoScore: nextAo,
+      akaSenshu: nextAkaSenshu,
+      aoSenshu: nextAoSenshu,
+      akaIppons: nextAkaIppons,
+      aoIppons: nextAoIppons,
+    };
 
     setAkaScore(nextAka);
     setAoScore(nextAo);
@@ -985,46 +1103,63 @@ export function ScoreboardView({
         detail: 'First unopposed point',
       });
     }
-    const pointGapWon = pointGap > 0 && Math.abs(nextAka - nextAo) >= pointGap;
+
+    const activeGap = live.pointGap;
+    const pointGapWon = activeGap > 0 && Math.abs(nextAka - nextAo) >= activeGap;
     const gapWinnerSide: BoutSide = nextAka > nextAo ? 'aka' : 'ao';
     if (pointGapWon) {
+      resolvingRef.current = true;
+      clockExpiredRef.current = false;
+      setTimerRunning(false);
+      playTimeUpBuzzer();
       scoreEvents.push({
-        action: `Winner: ${gapWinnerSide.toUpperCase()} (${pointGap}-Point Gap)`,
+        action: `Winner: ${gapWinnerSide.toUpperCase()} (${activeGap}-Point Gap)`,
         side: gapWinnerSide,
         detail: `Final Score ${nextAka} - ${nextAo}`,
       });
     }
     const nextTimeline = recordTimelineEvents(scoreEvents);
 
-    await onPersistBoutState(boutId, {
+    const statePatch: BoutStatePatch = {
       akaScore: nextAka,
       aoScore: nextAo,
-      akaPenalties,
-      aoPenalties,
+      akaPenalties: live.akaPenalties,
+      aoPenalties: live.aoPenalties,
       akaSenshu: nextAkaSenshu,
       aoSenshu: nextAoSenshu,
       akaIppons: nextAkaIppons,
       aoIppons: nextAoIppons,
-      tieBreakRound,
-      durationSeconds,
-      remainingSeconds,
-      pointGap,
-      atoshiBarakuSeconds,
+      tieBreakRound: live.tieBreakRound,
+      durationSeconds: live.durationSeconds,
+      remainingSeconds: live.remainingSeconds,
+      pointGap: activeGap,
+      atoshiBarakuSeconds: live.atoshiBarakuSeconds,
       status: 'in_progress',
       timeline: nextTimeline,
-    });
+    };
 
     if (pointGapWon) {
-      resolvingRef.current = true;
-      setTimerRunning(false);
       speakRefereeCommand(
         gapWinnerSide === 'aka' ? 'Yame. Aka no Kachi' : 'Yame. Ao no Kachi',
         ttsEnabled,
       );
       try {
-        await onDeclareWinner(boutId, gapWinnerSide, `${pointGap}-Point Gap`);
-      } catch {
+        await onDeclareWinner(boutId, gapWinnerSide, `${activeGap}-Point Gap`, statePatch);
+      } catch (err) {
         resolvingRef.current = false;
+        onNotify?.(
+          err instanceof Error ? err.message : 'Failed to declare point-gap winner.',
+          'error',
+        );
+      }
+    } else {
+      try {
+        await onPersistBoutState(boutId, statePatch);
+      } catch (err) {
+        onNotify?.(
+          err instanceof Error ? err.message : 'Failed to save bout score.',
+          'error',
+        );
       }
     }
   }
@@ -1033,35 +1168,38 @@ export function ScoreboardView({
 
   async function handlePenaltyChange(side: BoutSide, nextValueOrDelta: number, isAbsolute = false) {
     if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
+    warmUpAudioContext();
     const boutId = activeEntry.bout.id;
+    const live = liveBoutStateRef.current;
 
     const clamp = (v: number) => Math.max(0, Math.min(MAX_PENALTY_LEVEL, v));
-    const prevSidePen = side === 'aka' ? akaPenalties : aoPenalties;
+    const prevSidePen = side === 'aka' ? live.akaPenalties : live.aoPenalties;
     const nextAkaPen =
       side === 'aka'
-        ? clamp(isAbsolute ? nextValueOrDelta : akaPenalties + nextValueOrDelta)
-        : akaPenalties;
+        ? clamp(isAbsolute ? nextValueOrDelta : live.akaPenalties + nextValueOrDelta)
+        : live.akaPenalties;
     const nextAoPen =
       side === 'ao'
-        ? clamp(isAbsolute ? nextValueOrDelta : aoPenalties + nextValueOrDelta)
-        : aoPenalties;
+        ? clamp(isAbsolute ? nextValueOrDelta : live.aoPenalties + nextValueOrDelta)
+        : live.aoPenalties;
     const nextSidePen = side === 'aka' ? nextAkaPen : nextAoPen;
 
     // Latest WKF Rule: Receiving Hansoku Chui (HC, level >= 4) during Atoshi Baraku automatically removes Senshu (S)
-    const inAtoshiNow = atoshiBarakuSeconds > 0 && remainingSeconds <= atoshiBarakuSeconds;
-    let nextAkaSenshu = akaSenshu;
-    let nextAoSenshu = aoSenshu;
+    const inAtoshiNow =
+      live.atoshiBarakuSeconds > 0 && live.remainingSeconds <= live.atoshiBarakuSeconds;
+    let nextAkaSenshu = live.akaSenshu;
+    let nextAoSenshu = live.aoSenshu;
     let senshuRemovedInAtoshi = false;
     if (inAtoshiNow && nextSidePen >= 4 && prevSidePen < 4) {
       senshuLostInAtoshiRef.current[side] = true;
-      if (side === 'aka' && akaSenshu) {
+      if (side === 'aka' && live.akaSenshu) {
         nextAkaSenshu = false;
         senshuRemovedInAtoshi = true;
         setAkaSenshu(false);
         setTieBreakNotice(
           'WKF Rule: AKA received HC during Atoshi Baraku — Senshu (S) automatically removed.',
         );
-      } else if (side === 'ao' && aoSenshu) {
+      } else if (side === 'ao' && live.aoSenshu) {
         nextAoSenshu = false;
         senshuRemovedInAtoshi = true;
         setAoSenshu(false);
@@ -1074,6 +1212,14 @@ export function ScoreboardView({
         );
       }
     }
+
+    liveBoutStateRef.current = {
+      ...live,
+      akaPenalties: nextAkaPen,
+      aoPenalties: nextAoPen,
+      akaSenshu: nextAkaSenshu,
+      aoSenshu: nextAoSenshu,
+    };
 
     setAkaPenalties(nextAkaPen);
     setAoPenalties(nextAoPen);
@@ -1110,41 +1256,62 @@ export function ScoreboardView({
     }
     const nextTimeline = penEvents.length > 0 ? recordTimelineEvents(penEvents) : boutTimelineRef.current;
 
-    await onPersistBoutState(boutId, {
-      akaScore,
-      aoScore,
+    const isHansoku = nextAkaPen === MAX_PENALTY_LEVEL || nextAoPen === MAX_PENALTY_LEVEL;
+    if (isHansoku) {
+      resolvingRef.current = true;
+      clockExpiredRef.current = false;
+      setTimerRunning(false);
+      playTimeUpBuzzer();
+    }
+
+    const statePatch: BoutStatePatch = {
+      akaScore: live.akaScore,
+      aoScore: live.aoScore,
       akaPenalties: nextAkaPen,
       aoPenalties: nextAoPen,
       akaSenshu: nextAkaSenshu,
       aoSenshu: nextAoSenshu,
-      akaIppons,
-      aoIppons,
-      tieBreakRound,
-      durationSeconds,
-      remainingSeconds,
-      pointGap,
-      atoshiBarakuSeconds,
+      akaIppons: live.akaIppons,
+      aoIppons: live.aoIppons,
+      tieBreakRound: live.tieBreakRound,
+      durationSeconds: live.durationSeconds,
+      remainingSeconds: live.remainingSeconds,
+      pointGap: live.pointGap,
+      atoshiBarakuSeconds: live.atoshiBarakuSeconds,
       status: 'in_progress',
       timeline: nextTimeline,
-    });
+    };
 
     if (nextAkaPen === MAX_PENALTY_LEVEL) {
-      resolvingRef.current = true;
-      setTimerRunning(false);
       speakRefereeCommand('Aka Hansoku. Ao no Kachi', ttsEnabled);
       try {
-        await onDeclareWinner(boutId, 'ao', 'Hansoku (Disqualification)');
-      } catch {
+        await onDeclareWinner(boutId, 'ao', 'Hansoku (Disqualification)', statePatch);
+      } catch (err) {
         resolvingRef.current = false;
+        onNotify?.(
+          err instanceof Error ? err.message : 'Failed to record Hansoku winner.',
+          'error',
+        );
       }
     } else if (nextAoPen === MAX_PENALTY_LEVEL) {
-      resolvingRef.current = true;
-      setTimerRunning(false);
       speakRefereeCommand('Ao Hansoku. Aka no Kachi', ttsEnabled);
       try {
-        await onDeclareWinner(boutId, 'aka', 'Hansoku (Disqualification)');
-      } catch {
+        await onDeclareWinner(boutId, 'aka', 'Hansoku (Disqualification)', statePatch);
+      } catch (err) {
         resolvingRef.current = false;
+        onNotify?.(
+          err instanceof Error ? err.message : 'Failed to record Hansoku winner.',
+          'error',
+        );
+      }
+    } else {
+      try {
+        await onPersistBoutState(boutId, statePatch);
+      } catch (err) {
+        onNotify?.(
+          err instanceof Error ? err.message : 'Failed to save penalty.',
+          'error',
+        );
       }
     }
   }
@@ -1152,11 +1319,17 @@ export function ScoreboardView({
   async function handleToggleSenshu(side: BoutSide) {
     if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
     const boutId = activeEntry.bout.id;
+    const live = liveBoutStateRef.current;
 
-    const nextAkaSenshu = side === 'aka' ? !akaSenshu : false;
-    const nextAoSenshu = side === 'ao' ? !aoSenshu : false;
+    const nextAkaSenshu = side === 'aka' ? !live.akaSenshu : false;
+    const nextAoSenshu = side === 'ao' ? !live.aoSenshu : false;
     if (nextAkaSenshu) senshuLostInAtoshiRef.current.aka = false;
     if (nextAoSenshu) senshuLostInAtoshiRef.current.ao = false;
+    liveBoutStateRef.current = {
+      ...live,
+      akaSenshu: nextAkaSenshu,
+      aoSenshu: nextAoSenshu,
+    };
     setAkaSenshu(nextAkaSenshu);
     setAoSenshu(nextAoSenshu);
 
@@ -1168,27 +1341,32 @@ export function ScoreboardView({
       },
     ]);
 
-    await onPersistBoutState(boutId, {
-      akaScore,
-      aoScore,
-      akaPenalties,
-      aoPenalties,
-      akaSenshu: nextAkaSenshu,
-      aoSenshu: nextAoSenshu,
-      akaIppons,
-      aoIppons,
-      tieBreakRound,
-      durationSeconds,
-      remainingSeconds,
-      pointGap,
-      atoshiBarakuSeconds,
-      status: 'in_progress',
-      timeline: nextTimeline,
-    });
+    try {
+      await onPersistBoutState(boutId, {
+        akaScore: live.akaScore,
+        aoScore: live.aoScore,
+        akaPenalties: live.akaPenalties,
+        aoPenalties: live.aoPenalties,
+        akaSenshu: nextAkaSenshu,
+        aoSenshu: nextAoSenshu,
+        akaIppons: live.akaIppons,
+        aoIppons: live.aoIppons,
+        tieBreakRound: live.tieBreakRound,
+        durationSeconds: live.durationSeconds,
+        remainingSeconds: live.remainingSeconds,
+        pointGap: live.pointGap,
+        atoshiBarakuSeconds: live.atoshiBarakuSeconds,
+        status: 'in_progress',
+        timeline: nextTimeline,
+      });
+    } catch {
+      // ignore non-fatal sync error
+    }
   }
 
   function handleStartTimer() {
     if (!activeEntry || activeEntry.bout.winner || remainingSeconds === 0) return;
+    warmUpAudioContext();
     clockExpiredRef.current = false;
     const isFirstStart = !hasStartedOnce;
     if (isFirstStart) {
@@ -1207,9 +1385,12 @@ export function ScoreboardView({
     speakRefereeCommand(isFirstStart ? 'Shobu Hajime' : 'Tsuzukete Hajime', ttsEnabled);
   }
 
-  async function handlePauseTimer() {
+  async function handlePauseTimer(skipSpeech = false) {
+    warmUpAudioContext();
     setTimerRunning(false);
-    speakRefereeCommand('Yame', ttsEnabled);
+    if (skipSpeech !== true) {
+      speakRefereeCommand('Yame', ttsEnabled);
+    }
     if (activeEntry && !activeEntry.bout.winner) {
       await onPersistBoutState(activeEntry.bout.id, {
         akaScore,
@@ -1229,6 +1410,8 @@ export function ScoreboardView({
       });
     }
   }
+
+  handlePauseTimerRef.current = handlePauseTimer;
 
   async function handleResetClockAndScores() {
     if (!activeEntry) return;
@@ -1262,6 +1445,21 @@ export function ScoreboardView({
     clearReplayBuffer();
     setTieBreakRound(1);
     setRemainingSeconds(durationSeconds);
+    liveBoutStateRef.current = {
+      akaScore: 0,
+      aoScore: 0,
+      akaPenalties: 0,
+      aoPenalties: 0,
+      akaSenshu: false,
+      aoSenshu: false,
+      akaIppons: 0,
+      aoIppons: 0,
+      tieBreakRound: 1,
+      durationSeconds,
+      remainingSeconds: durationSeconds,
+      pointGap,
+      atoshiBarakuSeconds,
+    };
     boutTimelineRef.current = [];
     setBoutTimeline([]);
     setOfficialSignOff(null);
@@ -1455,15 +1653,21 @@ export function ScoreboardView({
   async function handleDurationPreset(seconds: number) {
     if (timerRunning || !activeEntry || activeEntry.bout.winner) return;
     const cleanSeconds = Math.max(5, Math.min(3600, Math.round(seconds)));
+    liveBoutStateRef.current.durationSeconds = cleanSeconds;
+    liveBoutStateRef.current.remainingSeconds = cleanSeconds;
     setDurationSeconds(cleanSeconds);
     setRemainingSeconds(cleanSeconds);
     setCustomMinutes(String(Math.floor(cleanSeconds / 60)));
     setCustomSeconds(String(cleanSeconds % 60).padStart(2, '0'));
-    atoshiTriggeredRef.current = cleanSeconds <= atoshiBarakuSeconds;
-    await onPersistBoutState(activeEntry.bout.id, {
-      durationSeconds: cleanSeconds,
-      remainingSeconds: cleanSeconds,
-    });
+    atoshiTriggeredRef.current = cleanSeconds <= liveBoutStateRef.current.atoshiBarakuSeconds;
+    try {
+      await onPersistBoutState(activeEntry.bout.id, {
+        durationSeconds: cleanSeconds,
+        remainingSeconds: cleanSeconds,
+      });
+    } catch {
+      // ignore non-fatal sync error
+    }
   }
 
   async function handleApplyCustomTime(e: React.FormEvent) {
@@ -1476,42 +1680,84 @@ export function ScoreboardView({
   }
 
   async function handlePointGapUpdate(nextGap: number) {
+    warmUpAudioContext();
     const cleanGap = Math.max(0, Math.min(99, Math.round(nextGap)));
+    liveBoutStateRef.current.pointGap = cleanGap;
     setPointGap(cleanGap);
     setCustomPointGapInput(String(cleanGap));
     if (!activeEntry || activeEntry.bout.winner) return;
 
-    await onPersistBoutState(activeEntry.bout.id, { pointGap: cleanGap });
-
-    if (cleanGap > 0 && Math.abs(akaScore - aoScore) >= cleanGap && !resolvingRef.current) {
+    const live = liveBoutStateRef.current;
+    if (cleanGap > 0 && Math.abs(live.akaScore - live.aoScore) >= cleanGap && !resolvingRef.current) {
       resolvingRef.current = true;
+      clockExpiredRef.current = false;
       setTimerRunning(false);
-      const winnerSide: BoutSide = akaScore > aoScore ? 'aka' : 'ao';
+      playTimeUpBuzzer();
+      const winnerSide: BoutSide = live.akaScore > live.aoScore ? 'aka' : 'ao';
       speakRefereeCommand(
         winnerSide === 'aka' ? 'Yame. Aka no Kachi' : 'Yame. Ao no Kachi',
         ttsEnabled,
       );
+      const nextTimeline = recordTimelineEvents([
+        {
+          action: `Winner: ${winnerSide.toUpperCase()} (${cleanGap}-Point Gap)`,
+          side: winnerSide,
+          detail: `Final Score ${live.akaScore} - ${live.aoScore}`,
+        },
+      ]);
       try {
-        await onDeclareWinner(activeEntry.bout.id, winnerSide, `${cleanGap}-Point Gap`);
-      } catch {
+        await onDeclareWinner(activeEntry.bout.id, winnerSide, `${cleanGap}-Point Gap`, {
+          akaScore: live.akaScore,
+          aoScore: live.aoScore,
+          akaPenalties: live.akaPenalties,
+          aoPenalties: live.aoPenalties,
+          akaSenshu: live.akaSenshu,
+          aoSenshu: live.aoSenshu,
+          akaIppons: live.akaIppons,
+          aoIppons: live.aoIppons,
+          tieBreakRound: live.tieBreakRound,
+          durationSeconds: live.durationSeconds,
+          remainingSeconds: live.remainingSeconds,
+          pointGap: cleanGap,
+          atoshiBarakuSeconds: live.atoshiBarakuSeconds,
+          timeline: nextTimeline,
+        });
+      } catch (err) {
         resolvingRef.current = false;
+        onNotify?.(
+          err instanceof Error ? err.message : 'Failed to declare point-gap winner.',
+          'error',
+        );
+      }
+    } else {
+      try {
+        await onPersistBoutState(activeEntry.bout.id, { pointGap: cleanGap });
+      } catch {
+        // ignore non-fatal sync error
       }
     }
   }
 
   async function handleAtoshiBarakuUpdate(nextThreshold: number) {
-    const clean = Math.max(0, Math.min(durationSeconds, nextThreshold));
+    const clean = Math.max(0, Math.min(liveBoutStateRef.current.durationSeconds, nextThreshold));
+    liveBoutStateRef.current.atoshiBarakuSeconds = clean;
     setAtoshiBarakuSeconds(clean);
-    atoshiTriggeredRef.current = remainingSeconds <= clean;
+    atoshiTriggeredRef.current = liveBoutStateRef.current.remainingSeconds <= clean;
     if (!activeEntry || activeEntry.bout.winner) return;
-    await onPersistBoutState(activeEntry.bout.id, { atoshiBarakuSeconds: clean });
+    try {
+      await onPersistBoutState(activeEntry.bout.id, { atoshiBarakuSeconds: clean });
+    } catch {
+      // ignore non-fatal sync error
+    }
   }
 
   async function handleManualWinner(side: BoutSide, reason = 'Manual Decision') {
     if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
+    warmUpAudioContext();
     resolvingRef.current = true;
     clockExpiredRef.current = false;
     setTimerRunning(false);
+    playTimeUpBuzzer();
     setMedicalTimerRunning(false);
     setActiveMedicalSide(null);
     setMedicalExpiredAlert(null);
@@ -1536,15 +1782,84 @@ export function ScoreboardView({
       );
     }
 
+    const live = liveBoutStateRef.current;
     const nextTimeline = recordTimelineEvents([
       {
         action: `Winner: ${side.toUpperCase()} (${reason})`,
         side,
-        detail: `Score ${akaScore} - ${aoScore}`,
+        detail: `Score ${live.akaScore} - ${live.aoScore}`,
       },
     ]);
 
     try {
+      await onDeclareWinner(activeEntry.bout.id, side, reason, {
+        akaScore: live.akaScore,
+        aoScore: live.aoScore,
+        akaPenalties: live.akaPenalties,
+        aoPenalties: live.aoPenalties,
+        akaSenshu: live.akaSenshu,
+        aoSenshu: live.aoSenshu,
+        akaIppons: live.akaIppons,
+        aoIppons: live.aoIppons,
+        tieBreakRound: live.tieBreakRound,
+        durationSeconds: live.durationSeconds,
+        remainingSeconds: live.remainingSeconds,
+        pointGap: live.pointGap,
+        atoshiBarakuSeconds: live.atoshiBarakuSeconds,
+        timeline: nextTimeline,
+      });
+    } catch (err) {
+      resolvingRef.current = false;
+      onNotify?.(
+        err instanceof Error ? err.message : 'Failed to declare winner.',
+        'error',
+      );
+    }
+  }
+
+  async function handleCompleteBout() {
+    if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
+    const live = liveBoutStateRef.current;
+    const roundPrefix = live.tieBreakRound >= 2 ? `R${live.tieBreakRound} ` : '';
+    if (live.akaScore > live.aoScore) {
+      await handleManualWinner('aka', `${roundPrefix}Points`);
+    } else if (live.aoScore > live.akaScore) {
+      await handleManualWinner('ao', `${roundPrefix}Points`);
+    } else if (live.akaSenshu) {
+      await handleManualWinner('aka', `${roundPrefix}Senshu`);
+    } else if (live.aoSenshu) {
+      await handleManualWinner('ao', `${roundPrefix}Senshu`);
+    } else if (live.akaPenalties !== live.aoPenalties) {
+      const side: BoutSide = live.akaPenalties < live.aoPenalties ? 'aka' : 'ao';
+      await handleManualWinner(side, `${roundPrefix}Tie-Break: Fewer Penalties`);
+    } else if (live.akaIppons !== live.aoIppons) {
+      const side: BoutSide = live.akaIppons > live.aoIppons ? 'aka' : 'ao';
+      await handleManualWinner(side, `${roundPrefix}Tie-Break: Most Ippons`);
+    } else {
+      if (timerRunning) {
+        await handlePauseTimer();
+      }
+      setHanteiVotes(Array(5).fill(null));
+      setShowHanteiModal(true);
+    }
+  }
+
+  async function handleManualBackupUpdate() {
+    if (!activeEntry || manualUpdatingBout) return;
+    setManualUpdatingBout(true);
+    try {
+      const computedStatus: 'pending' | 'in_progress' | 'completed' = activeEntry.bout.winner
+        ? 'completed'
+        : hasStartedOnce ||
+            akaScore > 0 ||
+            aoScore > 0 ||
+            akaPenalties > 0 ||
+            aoPenalties > 0 ||
+            akaSenshu ||
+            aoSenshu ||
+            remainingSeconds < durationSeconds
+          ? 'in_progress'
+          : activeEntry.bout.status;
       await onPersistBoutState(activeEntry.bout.id, {
         akaScore,
         aoScore,
@@ -1559,11 +1874,20 @@ export function ScoreboardView({
         remainingSeconds,
         pointGap,
         atoshiBarakuSeconds,
-        timeline: nextTimeline,
+        status: computedStatus,
+        timeline: boutTimelineRef.current,
+        officialSignOff,
       });
-      await onDeclareWinner(activeEntry.bout.id, side, reason);
-    } catch {
-      resolvingRef.current = false;
+      setManualUpdatedRecently(true);
+      if (manualUpdateTimerRef.current !== null) {
+        window.clearTimeout(manualUpdateTimerRef.current);
+      }
+      manualUpdateTimerRef.current = window.setTimeout(() => {
+        setManualUpdatedRecently(false);
+        manualUpdateTimerRef.current = null;
+      }, 2500);
+    } finally {
+      setManualUpdatingBout(false);
     }
   }
 
@@ -1668,6 +1992,7 @@ export function ScoreboardView({
         setTimerRunning(false);
         setHasStartedOnce(false);
         setRemainingSeconds(activeRoundClock);
+        liveBoutStateRef.current.remainingSeconds = activeRoundClock;
         atoshiTriggeredRef.current = activeRoundClock <= atoshiBarakuSeconds;
         void onPersistBoutState(activeEntry.bout.id, {
           remainingSeconds: activeRoundClock,
@@ -1829,7 +2154,7 @@ export function ScoreboardView({
   const isShikkakuResult = Boolean(isCompleted && /shikkaku/i.test(activeEntry?.bout.winReason || ''));
 
   scoreboardKeyHandlerRef.current = (e: KeyboardEvent) => {
-    if (kumiteArenaOpen || kataArenaTarget !== null || replayModalOpen) return;
+    if (kumiteArenaOpen || kataArenaTarget !== null || replayModalOpen || suppressGlobalKeys) return;
 
     const target = e.target as HTMLElement | null;
     if (
@@ -1888,6 +2213,19 @@ export function ScoreboardView({
       return;
     }
 
+    if (key === 'h' && !isCompleted) {
+      e.preventDefault();
+      setHanteiVotes(Array(5).fill(null));
+      setShowHanteiModal(true);
+      return;
+    }
+
+    if (key === 'c' && !isCompleted) {
+      e.preventDefault();
+      void handleCompleteBout();
+      return;
+    }
+
     if (e.code === 'Space' || e.key === ' ') {
       e.preventDefault();
       if (timerRunning) {
@@ -1905,6 +2243,7 @@ export function ScoreboardView({
       setTimerRunning(false);
       setHasStartedOnce(false);
       setRemainingSeconds(activeRoundClock);
+      liveBoutStateRef.current.remainingSeconds = activeRoundClock;
       atoshiTriggeredRef.current = activeRoundClock <= atoshiBarakuSeconds;
       void onPersistBoutState(activeEntry.bout.id, {
         remainingSeconds: activeRoundClock,
@@ -2389,7 +2728,7 @@ export function ScoreboardView({
                   <button
                     type="button"
                     onClick={() => setTimelineModalOpen(true)}
-                    title="View match clock timeline & Touchscreen Official Sign-Off"
+                    title="Optional match clock timeline & timestamp lock / signature"
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                       officialSignOff
                         ? 'bg-emerald-950/60 border-emerald-600/80 text-emerald-200 hover:bg-emerald-900/60'
@@ -2402,8 +2741,36 @@ export function ScoreboardView({
                       <FileSignature className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
                     )}
                     {officialSignOff
-                      ? `Signed ✓ (${boutTimeline.length})`
-                      : `Timeline & Sign-Off${boutTimeline.length > 0 ? ` (${boutTimeline.length})` : ''}`}
+                      ? officialSignOff.signatureDataUrl
+                        ? `Signed ✓ (${boutTimeline.length})`
+                        : `Locked ✓ (${boutTimeline.length})`
+                      : `Timeline & Lock (Optional)${boutTimeline.length > 0 ? ` (${boutTimeline.length})` : ''}`}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={manualUpdatingBout}
+                    onClick={() => void handleManualBackupUpdate()}
+                    title="Backup sync: scores update automatically, click to force-save bout state immediately"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 ${
+                      manualUpdatedRecently
+                        ? 'bg-emerald-950/70 border-emerald-500/80 text-emerald-200'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    {manualUpdatedRecently ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-lime-400 ${manualUpdatingBout ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {manualUpdatingBout
+                      ? 'Updating...'
+                      : manualUpdatedRecently
+                        ? 'Updated ✓'
+                        : 'Update Bout'}
                   </button>
 
                   <button
@@ -2805,8 +3172,10 @@ export function ScoreboardView({
                         <FileSignature className="w-3.5 h-3.5" />
                       )}
                       {officialSignOff
-                        ? `Signed by ${officialSignOff.signedBy}`
-                        : 'Sign & Lock Official Report'}
+                        ? officialSignOff.signatureDataUrl
+                          ? `Signed by ${officialSignOff.signedBy}`
+                          : `Locked by ${officialSignOff.signedBy}`
+                        : 'Timeline & Sign-Off (Optional)'}
                     </button>
                   </div>
                 </div>
@@ -3249,7 +3618,7 @@ export function ScoreboardView({
                       ) : (
                         <button
                           type="button"
-                          onClick={handlePauseTimer}
+                          onClick={() => void handlePauseTimer()}
                           className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors whitespace-nowrap"
                         >
                           <Pause className="w-3.5 h-3.5" aria-hidden="true" />
@@ -3264,6 +3633,7 @@ export function ScoreboardView({
                           setTimerRunning(false);
                           setHasStartedOnce(false);
                           setRemainingSeconds(activeRoundClock);
+                          liveBoutStateRef.current.remainingSeconds = activeRoundClock;
                           atoshiTriggeredRef.current = activeRoundClock <= atoshiBarakuSeconds;
                           void onPersistBoutState(activeEntry.bout.id, {
                             remainingSeconds: activeRoundClock,
@@ -3329,6 +3699,25 @@ export function ScoreboardView({
                           Hantei Panel
                         </button>
                       </>
+                    )}
+                    {!isCompleted && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCompleteBout()}
+                        title="Complete bout immediately using current score/tie-breaker (or open Hantei if tied) [C]"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-slate-950 bg-[#C6F36A] hover:bg-[#d5f88d] rounded-lg transition-colors whitespace-nowrap shadow-sm"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        {akaScore > aoScore
+                          ? 'Complete Bout (AKA Wins)'
+                          : aoScore > akaScore
+                            ? 'Complete Bout (AO Wins)'
+                            : akaSenshu
+                              ? 'Complete Bout (AKA · S)'
+                              : aoSenshu
+                                ? 'Complete Bout (AO · S)'
+                                : 'Complete Bout'}
+                      </button>
                     )}
                     <button
                       type="button"
@@ -3490,7 +3879,7 @@ export function ScoreboardView({
                     </span>
                     <span className="text-slate-600">|</span>
                     <span className="text-slate-300">
-                      [Space] Start/Pause · [R] Reset
+                      [Space] Start/Pause · [R] Reset · [C] Complete · [H] Hantei
                       {appSettings.arenaWalkoutEnabled ? ' · [W] Walkout' : ''}
                       {appSettings.videoReplayEnabled ? ' · [V] Replay' : ''} · [T] Arena TV
                     </span>
@@ -3727,7 +4116,7 @@ export function ScoreboardView({
                 <div className="flex items-center gap-2 mt-4">
                   <button
                     type="button"
-                    disabled={!allFiveCast || !hanteiWinner}
+                    disabled={!hanteiWinner}
                     onClick={() => {
                       if (!hanteiWinner) return;
                       const reason =
@@ -3744,9 +4133,11 @@ export function ScoreboardView({
                           : 'bg-emerald-600'
                     }`}
                   >
-                    {hanteiWinner && allFiveCast
+                    {hanteiWinner
                       ? `Confirm ${hanteiWinner.toUpperCase()} Wins (${akaHanteiCount}-${aoHanteiCount})`
-                      : 'Enter All 5 Hantei Votes'}
+                      : allFiveCast
+                        ? 'Select Majority Winner'
+                        : 'Select 3+ Majority Hantei Votes'}
                   </button>
                   <button
                     type="button"
@@ -3785,6 +4176,7 @@ export function ScoreboardView({
           bout={{ ...activeEntry.bout, tieBreakRound }}
           divisionName={activeEntry.bracket.divisionName}
           roundLabel={getBoutRoundLabel(activeEntry.bout, activeEntry.bracket.rounds.length)}
+          suppressKeys={replayModalOpen || timelineModalOpen || showHanteiModal || suppressGlobalKeys}
           kumite={{
             akaScore,
             aoScore,
@@ -3801,6 +4193,8 @@ export function ScoreboardView({
             atoshiBarakuSeconds,
             pointGap,
             tieBreakRound,
+            walkoutEnabled: appSettings.arenaWalkoutEnabled,
+            replayEnabled: appSettings.videoReplayEnabled,
             medicalTimer: activeMedicalSide
               ? {
                   side: activeMedicalSide,
@@ -3814,12 +4208,22 @@ export function ScoreboardView({
             onToggleSenshu: handleToggleSenshu,
             onStartTimer: handleStartTimer,
             onPauseTimer: handlePauseTimer,
+            onTriggerWalkout: () => handleTriggerWalkout(true),
+            onOpenReplay: () => handleOpenReplay(null),
+            onOpenHantei: !isCompleted
+              ? () => {
+                  setHanteiVotes(Array(5).fill(null));
+                  setShowHanteiModal(true);
+                }
+              : undefined,
+            onCompleteBout: !isCompleted ? () => void handleCompleteBout() : undefined,
             onResetClock: () => {
               if (isCompleted) return;
               clockExpiredRef.current = false;
               setTimerRunning(false);
               setHasStartedOnce(false);
               setRemainingSeconds(activeRoundClock);
+              liveBoutStateRef.current.remainingSeconds = activeRoundClock;
               atoshiTriggeredRef.current = activeRoundClock <= atoshiBarakuSeconds;
               void onPersistBoutState(activeEntry.bout.id, {
                 remainingSeconds: activeRoundClock,
@@ -3958,6 +4362,14 @@ export function ScoreboardView({
                   <div className="text-slate-400 mt-0.5">Instant Replay</div>
                 </div>
               )}
+              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
+                <div className="font-mono-tabular text-emerald-300 font-bold">C</div>
+                <div className="text-slate-400 mt-0.5">Complete Bout</div>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
+                <div className="font-mono-tabular text-amber-300 font-bold">H</div>
+                <div className="text-slate-400 mt-0.5">Hantei Panel</div>
+              </div>
               <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
                 <div className="font-mono-tabular text-white font-bold">T</div>
                 <div className="text-slate-400 mt-0.5">Arena Display</div>

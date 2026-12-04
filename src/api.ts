@@ -15,6 +15,11 @@ import type {
 import { loadAppSettings } from './utils/appSettings';
 import { loadLocalSnapshot, saveLocalSnapshot } from './utils/localDb';
 import {
+  getJoinedRemoteServerUrl,
+  hasActiveBackendServer,
+  resolveApiUrl,
+} from './utils/serverEndpoint';
+import {
   bulkCreateAthletesLocal,
   clearAllAthletesLocal,
   clearAllDivisionsLocal,
@@ -61,7 +66,7 @@ class HttpValidationError extends Error {
 }
 
 async function serverRequest<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     headers: {
       'Content-Type': 'application/json',
       ...(options?.headers ?? {}),
@@ -113,16 +118,13 @@ async function getBaselineLocalState(): Promise<TournamentState> {
   };
 }
 
-function isStandaloneFileMode(): boolean {
-  return typeof window !== 'undefined' && window.location.protocol === 'file:';
-}
-
 async function withOfflineFallback<T extends { state: TournamentState }>(
   remoteCall: () => Promise<T>,
   localFallback: (current: TournamentState) => T,
 ): Promise<T & { savedOffline?: boolean }> {
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-  if (isOnline && !isStandaloneFileMode()) {
+  const hasServer = hasActiveBackendServer();
+  if (isOnline && hasServer) {
     try {
       const result = await remoteCall();
       await saveLocalSnapshot(result.state, false);
@@ -142,8 +144,8 @@ async function withOfflineFallback<T extends { state: TournamentState }>(
 
   const current = await getBaselineLocalState();
   const localResult = localFallback(current);
-  await saveLocalSnapshot(localResult.state, !isStandaloneFileMode());
-  return { ...localResult, savedOffline: !isStandaloneFileMode() };
+  await saveLocalSnapshot(localResult.state, hasServer);
+  return { ...localResult, savedOffline: hasServer };
 }
 
 export const api = {
@@ -154,7 +156,7 @@ export const api = {
   }> => {
     const localSnap = await loadLocalSnapshot();
 
-    if (isStandaloneFileMode()) {
+    if (!hasActiveBackendServer()) {
       if (localSnap) {
         return { state: localSnap.state, pendingSync: false, source: 'device' };
       }
@@ -184,12 +186,14 @@ export const api = {
     try {
       const serverState = await serverRequest<TournamentState>('/api/state');
 
-      // If this phone has unsynced offline changes OR the server was restarted empty while
+      // If this phone has unsynced offline changes OR the same-origin server was restarted empty while
       // the phone still holds saved athletes/brackets, push the phone's saved state to server.
       if (
         localSnap &&
         (localSnap.pendingSync ||
-          (localSnap.state.athletes.length > 0 && serverState.athletes.length === 0))
+          (!getJoinedRemoteServerUrl() &&
+            localSnap.state.athletes.length > 0 &&
+            serverState.athletes.length === 0))
       ) {
         const synced = await serverRequest<{ state: TournamentState }>('/api/state/restore', {
           method: 'POST',
@@ -416,7 +420,7 @@ export const api = {
     sampleRows: Array<Record<string, unknown>>,
   ): Promise<Record<'name' | 'dob' | 'weight' | 'gender' | 'dojo' | 'discipline', string | null> | null> => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (!isOnline || isStandaloneFileMode()) return null;
+    if (!isOnline || !hasActiveBackendServer()) return null;
     try {
       const res = await serverRequest<{
         mapping: Record<'name' | 'dob' | 'weight' | 'gender' | 'dojo' | 'discipline', string | null>;
@@ -491,7 +495,7 @@ export const api = {
   getSecurityStatus: async (): Promise<SecurityStatus> => {
     const localStatus = getLocalSecurityStatus();
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && !isStandaloneFileMode()) {
+    if (isOnline && hasActiveBackendServer()) {
       try {
         const serverStatus = await serverRequest<SecurityStatus>('/api/security/status');
         if (
@@ -519,7 +523,7 @@ export const api = {
     recoveryAnswer?: string;
   }): Promise<SecurityStatus & { recoveryCode?: string }> => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && !isStandaloneFileMode()) {
+    if (isOnline && hasActiveBackendServer()) {
       try {
         const res = await serverRequest<SecurityStatus & { recoveryCode?: string }>(
           '/api/security/passwords',
@@ -561,7 +565,7 @@ export const api = {
   }): Promise<SecurityStatus & { recoveryCode?: string }> => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
     let serverErr: Error | null = null;
-    if (isOnline && !isStandaloneFileMode()) {
+    if (isOnline && hasActiveBackendServer()) {
       try {
         const res = await serverRequest<SecurityStatus & { recoveryCode?: string }>(
           '/api/security/recover-tatami-manager',
@@ -608,7 +612,7 @@ export const api = {
   ): Promise<{ ok: boolean }> => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
     let serverErr: Error | null = null;
-    if (isOnline && !isStandaloneFileMode()) {
+    if (isOnline && hasActiveBackendServer()) {
       try {
         return await serverRequest<{ ok: boolean }>('/api/security/verify', {
           method: 'POST',
@@ -631,7 +635,8 @@ export const api = {
 
   manualEditBout: async (boutId: string, payload: ManualBoutEditPayload) => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && !isStandaloneFileMode()) {
+    const hasServer = hasActiveBackendServer();
+    if (isOnline && hasServer) {
       try {
         const result = await serverRequest<{ ok: boolean; state: TournamentState }>(
           `/api/bouts/${boutId}/manual-edit`,
@@ -659,8 +664,8 @@ export const api = {
     const current = await getBaselineLocalState();
     const { tatamiManagerPassword: _tm, officialPassword: _off, ...editData } = payload;
     const nextState = manualEditBoutLocal(current, boutId, editData);
-    await saveLocalSnapshot(nextState, !isStandaloneFileMode());
-    return { ok: true, state: nextState, savedOffline: !isStandaloneFileMode() };
+    await saveLocalSnapshot(nextState, hasServer);
+    return { ok: true, state: nextState, savedOffline: hasServer };
   },
 
   updateBracketPodium: async (
@@ -670,7 +675,8 @@ export const api = {
     officialPassword: string,
   ) => {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && !isStandaloneFileMode()) {
+    const hasServer = hasActiveBackendServer();
+    if (isOnline && hasServer) {
       try {
         const result = await serverRequest<{ ok: boolean; state: TournamentState }>(
           `/api/brackets/${bracketId}/podium`,
@@ -701,8 +707,8 @@ export const api = {
     await verifyLocalDualPasswords(tatamiManagerPassword, officialPassword);
     const current = await getBaselineLocalState();
     const nextState = updateBracketPodiumOverridesLocal(current, bracketId, podiumOverrides);
-    await saveLocalSnapshot(nextState, !isStandaloneFileMode());
-    return { ok: true, state: nextState, savedOffline: !isStandaloneFileMode() };
+    await saveLocalSnapshot(nextState, hasServer);
+    return { ok: true, state: nextState, savedOffline: hasServer };
   },
 
   saveKataPoolEntry: (

@@ -8,19 +8,22 @@ import {
   RotateCcw,
   Search,
   Trophy,
+  Tv,
   UserCheck,
   Users,
   Volume2,
   X,
 } from 'lucide-react';
-import type { Athlete, Bracket, KataPoolScoreEntry } from '../types';
+import type { Athlete, Bout, Bracket, KataPoolScoreEntry } from '../types';
 import {
   getArenaSpectatorHref,
   openArenaSpectatorWindow,
   publishLiveArena,
+  type LiveArenaKataPoolState,
 } from '../utils/arenaSync';
-import { announcePlayerName } from '../utils/audio';
+import { announcePlayerName, playTimeUpBuzzer, warmUpAudioContext } from '../utils/audio';
 import { analyzeKataPoolStandings, calcKataTotal } from '../utils/tournament';
+import { ArenaDisplayModal } from './ArenaDisplayModal';
 
 interface KataCategoryPoolModalProps {
   open: boolean;
@@ -40,6 +43,7 @@ interface KataCategoryPoolModalProps {
     },
   ) => Promise<void>;
   onDeletePoolEntry: (bracketId: string, athleteId: string) => Promise<void>;
+  onPoolCompleted?: (payload: { bracket: Bracket; ranked: KataPoolScoreEntry[] }) => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -70,6 +74,7 @@ export function KataCategoryPoolModal({
   onClose,
   onSavePoolEntry,
   onDeletePoolEntry,
+  onPoolCompleted,
   onNotify,
 }: KataCategoryPoolModalProps) {
   const kataBrackets = useMemo(
@@ -87,17 +92,33 @@ export function KataCategoryPoolModal({
   const [searchQuery, setSearchQuery] = useState('');
   const [rosterFilter, setRosterFilter] = useState<'all' | 'pending' | 'scored'>('all');
   const [saving, setSaving] = useState(false);
+  const [poolArenaDisplayOpen, setPoolArenaDisplayOpen] = useState(false);
 
   const judgeInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const round2InputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const saveNextBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastBracketInitKeyRef = useRef<string>('__CLOSED__');
+  const lastAthleteInitKeyRef = useRef<string>('__CLOSED__');
 
-  // Sync initialBracketId when modal opens
   useEffect(() => {
-    if (!open) return;
-    if (initialBracketId && kataBrackets.some((b) => b.id === initialBracketId)) {
-      setSelectedBracketId(initialBracketId);
-    } else if (
+    if (!open) setPoolArenaDisplayOpen(false);
+  }, [open]);
+
+  // Sync initialBracketId only when modal opens or initialBracketId prop changes
+  useEffect(() => {
+    if (!open) {
+      lastBracketInitKeyRef.current = '__CLOSED__';
+      return;
+    }
+    const bracketKey = initialBracketId ?? '';
+    if (lastBracketInitKeyRef.current !== bracketKey) {
+      lastBracketInitKeyRef.current = bracketKey;
+      if (initialBracketId && kataBrackets.some((b) => b.id === initialBracketId)) {
+        setSelectedBracketId(initialBracketId);
+        return;
+      }
+    }
+    if (
       kataBrackets.length > 0 &&
       (!selectedBracketId || !kataBrackets.some((b) => b.id === selectedBracketId))
     ) {
@@ -153,13 +174,23 @@ export function KataCategoryPoolModal({
     return map;
   }, [rankedStandings, analysisById]);
 
-  // Pick competitor when modal opens, initialAthleteId changes, or bracket changes
+  // Pick competitor only when modal opens, initialAthleteId changes, or current selection is missing
   useEffect(() => {
-    if (!open || categoryCompetitors.length === 0) return;
-    if (initialAthleteId && categoryCompetitors.some((c) => c.id === initialAthleteId)) {
-      setSelectedAthleteId(initialAthleteId);
+    if (!open) {
+      lastAthleteInitKeyRef.current = '__CLOSED__';
       return;
     }
+    if (categoryCompetitors.length === 0) return;
+
+    const initKey = `${selectedBracketId}|${initialAthleteId ?? ''}`;
+    if (lastAthleteInitKeyRef.current !== initKey) {
+      lastAthleteInitKeyRef.current = initKey;
+      if (initialAthleteId && categoryCompetitors.some((c) => c.id === initialAthleteId)) {
+        setSelectedAthleteId(initialAthleteId);
+        return;
+      }
+    }
+
     if (!selectedAthleteId || !categoryCompetitors.some((c) => c.id === selectedAthleteId)) {
       const firstPending = categoryCompetitors.find((c) => !savedPoolMap[c.id]);
       setSelectedAthleteId(firstPending?.id ?? categoryCompetitors[0].id);
@@ -197,25 +228,32 @@ export function KataCategoryPoolModal({
         }),
       );
       setShowRound2Panel(hasAnyR2 || Boolean(activeInfo?.isUnresolvedTie));
+      window.setTimeout(() => {
+        if (activeInfo?.isUnresolvedTie && !activeInfo.hasRound2) {
+          round2InputRefs.current[0]?.focus();
+        } else {
+          judgeInputRefs.current[0]?.focus();
+        }
+      }, 40);
     } else {
       setJudgeInputs(Array(5).fill(''));
       setRound2Inputs(Array(5).fill(''));
       setShowRound2Panel(false);
+      window.setTimeout(() => {
+        judgeInputRefs.current[0]?.focus();
+      }, 40);
     }
-    window.setTimeout(() => {
-      judgeInputRefs.current[0]?.focus();
-    }, 40);
   }, [activeCompetitor?.id, selectedBracketId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Close on Escape
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !poolArenaDisplayOpen) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, poolArenaDisplayOpen]);
 
   const parsedJudgeScores = judgeInputs.map(parseWkfScore);
   const validJudgeCount = parsedJudgeScores.filter((v) => v !== null).length;
@@ -269,73 +307,168 @@ export function KataCategoryPoolModal({
     [parsedRound2Scores],
   );
 
-  // Publish live Kata pool athlete to connected Arena TV window
-  useEffect(() => {
-    if (!open || !activeBracket || !activeCompetitor) return;
+  const scoredCount = categoryCompetitors.filter((c) => Boolean(savedPoolMap[c.id])).length;
+  const allCompetitorsScored =
+    categoryCompetitors.length > 0 && scoredCount === categoryCompetitors.length;
+
+  const activeOrderNumber = useMemo(() => {
+    if (!activeCompetitor) return 1;
+    const idx = categoryCompetitors.findIndex((c) => c.id === activeCompetitor.id);
+    return idx >= 0 ? idx + 1 : 1;
+  }, [activeCompetitor, categoryCompetitors]);
+
+  const liveKataPoolState = useMemo<LiveArenaKataPoolState | undefined>(() => {
+    if (!activeBracket || !activeCompetitor) return undefined;
+    return {
+      divisionName: activeBracket.divisionName,
+      activeAthleteId: activeCompetitor.id,
+      activeName: activeCompetitor.name,
+      activeDojo: activeCompetitor.dojo,
+      activeOrder: activeOrderNumber,
+      totalCompetitors: categoryCompetitors.length,
+      scoredCount,
+      allScored: allCompetitorsScored,
+      hasUnresolvedTies,
+      activeJudgeScores: parsedJudgeScores,
+      activeTotal: activeTrimmedTotal,
+      activeRound2JudgeScores: parsedRound2Scores,
+      activeRound2Total: activeRound2TrimmedTotal,
+      showRound2: showRound2Panel || validRound2Count > 0,
+      standings: rankedStandings.map((entry, idx) => {
+        const info = analysisById[entry.athleteId];
+        return {
+          athleteId: entry.athleteId,
+          rank: info?.rank ?? idx + 1,
+          name: entry.name,
+          dojo: entry.dojo,
+          judgeScores: entry.judgeScores,
+          totalScore: entry.totalScore,
+          round2JudgeScores: entry.round2JudgeScores,
+          round2TotalScore: entry.round2TotalScore,
+          tieBreakReason: info?.tieBreakReason ?? null,
+          isUnresolvedTie: Boolean(info?.isUnresolvedTie),
+          hasRound2: Boolean(info?.hasRound2),
+        };
+      }),
+    };
+  }, [
+    activeBracket,
+    activeCompetitor,
+    activeOrderNumber,
+    categoryCompetitors.length,
+    scoredCount,
+    allCompetitorsScored,
+    hasUnresolvedTies,
+    parsedJudgeScores,
+    activeTrimmedTotal,
+    parsedRound2Scores,
+    activeRound2TrimmedTotal,
+    showRound2Panel,
+    validRound2Count,
+    rankedStandings,
+    analysisById,
+  ]);
+
+  const livePoolBout = useMemo<Bout | null>(() => {
+    if (!activeBracket || !activeCompetitor) return null;
     const currentLeader = rankedStandings[0] ?? null;
+    const leaderUnresolved = currentLeader
+      ? Boolean(analysisById[currentLeader.athleteId]?.isUnresolvedTie)
+      : false;
+    return {
+      id: `pool-${activeBracket.id}-${activeCompetitor.id}`,
+      bracketId: activeBracket.id,
+      round: 1,
+      slotIndex: 0,
+      number: activeOrderNumber,
+      aka: {
+        id: activeCompetitor.id,
+        name: activeCompetitor.name,
+        dojo: activeCompetitor.dojo,
+      },
+      ao: currentLeader
+        ? {
+            id: currentLeader.athleteId,
+            name: `${leaderUnresolved ? 'Tied 1st' : '1st'} · ${currentLeader.name}`,
+            dojo: currentLeader.dojo || 'Current Pool Leader',
+          }
+        : {
+            id: 'POOL_LEADER',
+            name: 'Category Top Score',
+            dojo: 'Pool Leaderboard',
+          },
+      winner:
+        allCompetitorsScored && !hasUnresolvedTies && currentLeader
+          ? {
+              id: currentLeader.athleteId,
+              name: currentLeader.name,
+              dojo: currentLeader.dojo,
+            }
+          : null,
+      winReason:
+        allCompetitorsScored && !hasUnresolvedTies && currentLeader ? 'Category Pool 1st' : null,
+      isBye: false,
+      akaScore: 0,
+      aoScore: 0,
+      akaPenalties: 0,
+      aoPenalties: 0,
+      akaSenshu: false,
+      aoSenshu: false,
+      durationSeconds: 120,
+      remainingSeconds: 120,
+      pointGap: 8,
+      atoshiBarakuSeconds: 15,
+      status: allCompetitorsScored && !hasUnresolvedTies ? 'completed' : 'in_progress',
+    };
+  }, [
+    activeBracket,
+    activeCompetitor,
+    rankedStandings,
+    analysisById,
+    activeOrderNumber,
+    allCompetitorsScored,
+    hasUnresolvedTies,
+  ]);
+
+  const livePoolKataFallback = useMemo(() => {
+    const currentLeader = rankedStandings[0] ?? null;
+    return {
+      akaJudgeScores: parsedJudgeScores,
+      aoJudgeScores: currentLeader ? currentLeader.judgeScores : Array(5).fill(null),
+      akaTotal: activeTrimmedTotal,
+      aoTotal: currentLeader ? currentLeader.totalScore : 0,
+      judgingSystem: 'scoring' as const,
+    };
+  }, [rankedStandings, parsedJudgeScores, activeTrimmedTotal]);
+
+  // Publish live Kata pool athlete + Top 4 leaderboard to connected Arena TV window
+  useEffect(() => {
+    if (!open || !activeBracket || !livePoolBout || !liveKataPoolState) return;
     publishLiveArena({
       updatedAt: Date.now(),
       mode: 'kata',
-      bout: {
-        id: `pool-${activeBracket.id}-${activeCompetitor.id}`,
-        bracketId: activeBracket.id,
-        round: 1,
-        slotIndex: 0,
-        number: categoryCompetitors.findIndex((c) => c.id === activeCompetitor.id) + 1,
-        aka: {
-          id: activeCompetitor.id,
-          name: activeCompetitor.name,
-          dojo: activeCompetitor.dojo,
-        },
-        ao: currentLeader
-          ? {
-              id: currentLeader.athleteId,
-              name: `1st · ${currentLeader.name}`,
-              dojo: currentLeader.dojo || 'Current Pool Leader',
-            }
-          : {
-              id: 'POOL_LEADER',
-              name: 'Category Top Score',
-              dojo: 'Pool Leaderboard',
-            },
-        winner: null,
-        winReason: null,
-        isBye: false,
-        akaScore: 0,
-        aoScore: 0,
-        akaPenalties: 0,
-        aoPenalties: 0,
-        akaSenshu: false,
-        aoSenshu: false,
-        durationSeconds: 120,
-        remainingSeconds: 120,
-        pointGap: 8,
-        atoshiBarakuSeconds: 15,
-        status: 'in_progress',
-      },
+      bout: livePoolBout,
       divisionName: `${activeBracket.divisionName} · Category Pool`,
-      roundLabel: `Competitor #${categoryCompetitors.findIndex((c) => c.id === activeCompetitor.id) + 1} of ${categoryCompetitors.length}`,
-      kata: {
-        akaJudgeScores: parsedJudgeScores,
-        aoJudgeScores: currentLeader ? currentLeader.judgeScores : Array(5).fill(null),
-        akaTotal: activeTrimmedTotal,
-        aoTotal: currentLeader ? currentLeader.totalScore : 0,
-        judgingSystem: 'scoring',
-      },
+      roundLabel:
+        allCompetitorsScored && !hasUnresolvedTies
+          ? 'Final Top 4 Standings'
+          : `Competitor #${activeOrderNumber} of ${categoryCompetitors.length}`,
+      kata: livePoolKataFallback,
+      kataPool: liveKataPoolState,
     });
   }, [
     open,
     activeBracket,
-    activeCompetitor,
-    categoryCompetitors,
-    rankedStandings,
-    parsedJudgeScores,
-    activeTrimmedTotal,
+    livePoolBout,
+    liveKataPoolState,
+    livePoolKataFallback,
+    allCompetitorsScored,
+    hasUnresolvedTies,
+    activeOrderNumber,
+    categoryCompetitors.length,
   ]);
 
   if (!open) return null;
-
-  const scoredCount = categoryCompetitors.filter((c) => Boolean(savedPoolMap[c.id])).length;
   const top4 = rankedStandings.slice(0, 4);
 
   const filteredCompetitors = categoryCompetitors.filter((comp) => {
@@ -439,6 +572,7 @@ export function KataCategoryPoolModal({
 
   async function handleSaveCompetitor(advanceToNext: boolean) {
     if (!activeBracket || !activeCompetitor) return;
+    warmUpAudioContext();
     if (validJudgeCount < 3 || activeTrimmedTotal <= 0) {
       onNotify('Enter at least 3 judge scores (0.1–10.0) before saving.', 'error');
       return;
@@ -450,7 +584,8 @@ export function KataCategoryPoolModal({
 
     setSaving(true);
     try {
-      const existingHasR2 = Boolean(savedPoolMap[activeCompetitor.id]?.round2JudgeScores?.length);
+      const existingEntry = savedPoolMap[activeCompetitor.id];
+      const existingHasR2 = Boolean(existingEntry?.round2JudgeScores?.length);
       const round2Payload =
         validRound2Count >= 3 && activeRound2TrimmedTotal > 0
           ? parsedRound2Scores
@@ -466,13 +601,53 @@ export function KataCategoryPoolModal({
         round2JudgeScores: round2Payload,
       });
 
+      const resolvedR2Scores =
+        round2Payload !== undefined
+          ? round2Payload.length >= 3
+            ? round2Payload
+            : undefined
+          : existingEntry?.round2JudgeScores;
+      const resolvedR2Total =
+        round2Payload !== undefined
+          ? round2Payload.length >= 3
+            ? activeRound2TrimmedTotal
+            : undefined
+          : existingEntry?.round2TotalScore;
+
+      const nextPoolSnapshot: Record<string, KataPoolScoreEntry> = {
+        ...savedPoolMap,
+        [activeCompetitor.id]: {
+          athleteId: activeCompetitor.id,
+          name: activeCompetitor.name,
+          dojo: activeCompetitor.dojo,
+          judgeScores: parsedJudgeScores,
+          totalScore: activeTrimmedTotal,
+          ...(resolvedR2Scores && resolvedR2Total
+            ? { round2JudgeScores: resolvedR2Scores, round2TotalScore: resolvedR2Total }
+            : {}),
+          updatedAt: new Date().toISOString(),
+        },
+      };
+
+      const nextStandings = analyzeKataPoolStandings(Object.values(nextPoolSnapshot));
+      const allCompetitorsScored =
+        categoryCompetitors.length > 0 &&
+        categoryCompetitors.every((c) => Boolean(nextPoolSnapshot[c.id]));
+
       if (advanceToNext) {
         const currIdx = categoryCompetitors.findIndex((c) => c.id === activeCompetitor.id);
-        const afterCurr = categoryCompetitors.slice(currIdx + 1);
-        const beforeCurr = categoryCompetitors.slice(0, currIdx);
+        const afterCurr = currIdx >= 0 ? categoryCompetitors.slice(currIdx + 1) : categoryCompetitors;
+        const beforeCurr = currIdx >= 0 ? categoryCompetitors.slice(0, currIdx) : [];
         const nextUnscored =
-          afterCurr.find((c) => !savedPoolMap[c.id]) ??
-          beforeCurr.find((c) => !savedPoolMap[c.id]);
+          afterCurr.find((c) => !nextPoolSnapshot[c.id]) ??
+          beforeCurr.find((c) => !nextPoolSnapshot[c.id]);
+
+        const needsTieBreakR2 = (comp: CategoryCompetitor) => {
+          const info = nextStandings.byAthleteId[comp.id];
+          return Boolean(info?.isUnresolvedTie && !info.hasRound2);
+        };
+        const nextTiedNeedingR2 =
+          afterCurr.find(needsTieBreakR2) ?? beforeCurr.find(needsTieBreakR2);
 
         if (nextUnscored) {
           setSelectedAthleteId(nextUnscored.id);
@@ -480,12 +655,28 @@ export function KataCategoryPoolModal({
             `Saved ${activeCompetitor.name} (${activeTrimmedTotal.toFixed(1)}). Next: ${nextUnscored.name}`,
             'success',
           );
+        } else if (nextTiedNeedingR2) {
+          setSelectedAthleteId(nextTiedNeedingR2.id);
+          onNotify(
+            `Saved ${activeCompetitor.name}. Tie-break still open — enter Round 2 for ${nextTiedNeedingR2.name}.`,
+            'info',
+          );
+        } else if (nextStandings.hasUnresolvedTies) {
+          const anyStillTied =
+            afterCurr.find((c) => nextStandings.byAthleteId[c.id]?.isUnresolvedTie) ??
+            beforeCurr.find((c) => nextStandings.byAthleteId[c.id]?.isUnresolvedTie);
+          if (anyStillTied) {
+            setSelectedAthleteId(anyStillTied.id);
+          }
+          onNotify(
+            `Saved ${activeCompetitor.name}. Tie still unresolved — update Round 2 scores to break the tie.`,
+            'info',
+          );
         } else {
-          const nextInOrder =
-            categoryCompetitors.length > 1
-              ? categoryCompetitors[(currIdx + 1) % categoryCompetitors.length]
-              : activeCompetitor;
-          setSelectedAthleteId(nextInOrder.id);
+          if (categoryCompetitors.length > 1) {
+            const nextInOrder = categoryCompetitors[(Math.max(0, currIdx) + 1) % categoryCompetitors.length];
+            setSelectedAthleteId(nextInOrder.id);
+          }
           onNotify(
             `Saved ${activeCompetitor.name} (${activeTrimmedTotal.toFixed(1)}). All ${categoryCompetitors.length} competitors in this category are scored!`,
             'success',
@@ -493,9 +684,19 @@ export function KataCategoryPoolModal({
         }
       } else {
         onNotify(
-          `Saved ${activeCompetitor.name} (${activeTrimmedTotal.toFixed(1)} pts${activeRound2TrimmedTotal > 0 ? ` · R2 ${activeRound2TrimmedTotal.toFixed(1)}` : ''}). Standings updated.`,
-          'success',
+          nextStandings.hasUnresolvedTies && allCompetitorsScored
+            ? `Saved ${activeCompetitor.name}. Waiting for remaining tied competitor Round 2 score before crowning winner.`
+            : `Saved ${activeCompetitor.name} (${activeTrimmedTotal.toFixed(1)} pts${activeRound2TrimmedTotal > 0 ? ` · R2 ${activeRound2TrimmedTotal.toFixed(1)}` : ''}). Standings updated.`,
+          nextStandings.hasUnresolvedTies && allCompetitorsScored ? 'info' : 'success',
         );
+      }
+
+      if (allCompetitorsScored && !nextStandings.hasUnresolvedTies) {
+        playTimeUpBuzzer();
+        onPoolCompleted?.({
+          bracket: activeBracket,
+          ranked: nextStandings.rankedEntries,
+        });
       }
     } catch (err) {
       onNotify(
@@ -584,6 +785,16 @@ export function KataCategoryPoolModal({
                 );
               })}
             </select>
+
+            <button
+              type="button"
+              onClick={() => setPoolArenaDisplayOpen(true)}
+              disabled={!livePoolBout || !liveKataPoolState}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-200 bg-amber-950/60 hover:bg-amber-900/70 disabled:opacity-45 border border-amber-600/70 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Tv className="w-3.5 h-3.5 text-amber-400" />
+              Arena Display
+            </button>
 
             <a
               href={getArenaSpectatorHref()}
@@ -716,7 +927,9 @@ export function KataCategoryPoolModal({
                             </div>
                             {analysisById[comp.id]?.isUnresolvedTie ? (
                               <div className="text-[10px] font-bold text-orange-300">
-                                TIED · R2 Needed
+                                {analysisById[comp.id]?.hasRound2
+                                  ? 'R2 Saved · Waiting'
+                                  : 'TIED · R2 Needed'}
                               </div>
                             ) : (
                               rank && (
@@ -907,14 +1120,18 @@ export function KataCategoryPoolModal({
                       <div>
                         <div className="text-xs font-extrabold uppercase tracking-wide text-orange-300">
                           {activeAnalysis?.isUnresolvedTie
-                            ? 'Complete Tie Detected · Round 2 (Tie-Break Kata)'
+                            ? activeAnalysis.hasRound2
+                              ? 'Round 2 Saved · Waiting for Other Tied Competitor(s)'
+                              : 'Complete Tie Detected · Round 2 (Tie-Break Kata)'
                             : activeAnalysis?.tieBreakReason
                               ? `Auto Tie-Break Resolved (${activeAnalysis.tieBreakReason})`
                               : 'Round 2 (Tie-Break Kata)'}
                         </div>
                         <p className="text-[11px] text-slate-300 mt-0.5">
                           {activeAnalysis?.isUnresolvedTie
-                            ? 'Trimmed Total, Full Sum, Low Score, and High Score all overlap. Score a Round 2 tie-break Kata for tied competitors.'
+                            ? activeAnalysis.hasRound2
+                              ? 'Round 2 score recorded. Enter Round 2 scores for all remaining tied competitors before final rank is locked.'
+                              : 'Trimmed Total, Full Sum, Low Score, and High Score all overlap. Score a Round 2 tie-break Kata for tied competitors.'
                             : 'WKF Pool Tie-Breaks: 1) Trimmed Total → 2) Full Sum → 3) Highest Low → 4) Highest High → 5) Round 2 Kata.'}
                         </p>
                       </div>
@@ -1200,7 +1417,7 @@ export function KataCategoryPoolModal({
                             </span>
                             {info?.isUnresolvedTie && (
                               <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-400/60 text-orange-300 text-[9px] font-extrabold uppercase">
-                                TIED · R2 Needed
+                                {info.hasRound2 ? 'R2 Saved · Wait' : 'TIED · R2 Needed'}
                               </span>
                             )}
                             {!info?.isUnresolvedTie && info?.tieBreakReason && (
@@ -1240,19 +1457,55 @@ export function KataCategoryPoolModal({
         </div>
 
         {/* FOOTER */}
-        <div className="px-5 py-3 bg-[#111827] border-t border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-3 bg-[#111827] border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="text-xs text-slate-400">
             Scores save automatically to the division&apos;s Top 4 podium and Dojo Medal Tally.
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors"
-          >
-            Done Scoring
-          </button>
+          <div className="flex items-center gap-2">
+            {activeBracket && rankedStandings.length > 0 && !hasUnresolvedTies && onPoolCompleted && (
+              <button
+                type="button"
+                onClick={() => {
+                  warmUpAudioContext();
+                  playTimeUpBuzzer();
+                  onPoolCompleted({
+                    bracket: activeBracket,
+                    ranked: rankedStandings,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-amber-200 bg-amber-950/60 hover:bg-amber-900/70 border border-amber-500/60 rounded-lg transition-colors"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                Announce Pool Winner
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors"
+            >
+              Done Scoring
+            </button>
+          </div>
         </div>
       </div>
+
+      {activeBracket && livePoolBout && liveKataPoolState && (
+        <ArenaDisplayModal
+          open={poolArenaDisplayOpen}
+          mode="kata"
+          bout={livePoolBout}
+          divisionName={`${activeBracket.divisionName} · Category Pool`}
+          roundLabel={
+            allCompetitorsScored && !hasUnresolvedTies
+              ? 'Final Top 4 Standings'
+              : `Competitor #${activeOrderNumber} of ${categoryCompetitors.length}`
+          }
+          kata={livePoolKataFallback}
+          kataPool={liveKataPoolState}
+          onClose={() => setPoolArenaDisplayOpen(false)}
+        />
+      )}
     </div>
   );
 }

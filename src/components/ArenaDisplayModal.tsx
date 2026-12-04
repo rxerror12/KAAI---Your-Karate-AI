@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Flame,
+  Keyboard,
   Maximize2,
   Minimize2,
   Sparkles,
@@ -16,6 +17,7 @@ import {
 import type { Bout, BoutSide } from '../types';
 import { loadAppSettings, subscribeAppSettings, type AppSettings } from '../utils/appSettings';
 import {
+  type LiveArenaKataPoolState,
   type LiveArenaSnapshot,
   type LiveArenaVideoReview,
   type LiveArenaWalkoutOverlay,
@@ -26,6 +28,7 @@ import {
   subscribeCrowdHype,
   type BoutCrowdHype,
 } from '../utils/crowdHype';
+import { resolveApiUrl } from '../utils/serverEndpoint';
 
 const PENALTY_LEVELS = ['C1', 'C2', 'C3', 'HC', 'H'] as const;
 
@@ -50,12 +53,18 @@ export interface KumiteArenaState {
     remainingSeconds: number;
     running: boolean;
   } | null;
+  walkoutEnabled?: boolean;
+  replayEnabled?: boolean;
   onScoreChange?: (side: BoutSide, delta: number) => void | Promise<void>;
   onPenaltyChange?: (side: BoutSide, delta: number) => void | Promise<void>;
   onToggleSenshu?: (side: BoutSide) => void | Promise<void>;
   onStartTimer?: () => void;
   onPauseTimer?: () => void | Promise<void>;
   onResetClock?: () => void;
+  onTriggerWalkout?: () => void;
+  onOpenReplay?: () => void;
+  onOpenHantei?: () => void;
+  onCompleteBout?: () => void;
 }
 
 export interface KataArenaState {
@@ -75,7 +84,10 @@ interface SpectatorArenaCanvasProps {
   roundLabel?: string;
   kumite?: KumiteArenaState;
   kata?: KataArenaState;
+  kataPool?: LiveArenaKataPoolState;
   walkout?: LiveArenaWalkoutOverlay | null;
+  shortcutsOpen?: boolean;
+  onToggleShortcuts?: () => void;
   onDismissWalkout?: () => void;
   onClose?: () => void;
 }
@@ -91,6 +103,29 @@ function penaltyBadgeClass(idx: number, count: number, isRed: boolean): string {
   return 'bg-amber-400 border-amber-300 text-slate-950';
 }
 
+function getDroppedJudgeIndices(scores: Array<number | null>): Set<number> {
+  const valid = scores
+    .map((val, idx) => ({ val, idx }))
+    .filter((p): p is { val: number; idx: number } => typeof p.val === 'number' && !Number.isNaN(p.val));
+  if (valid.length < 5) return new Set<number>();
+  let minIdx = valid[0].idx;
+  let maxIdx = valid[0].idx;
+  let minVal = valid[0].val;
+  let maxVal = valid[0].val;
+  for (const p of valid) {
+    if (p.val < minVal) {
+      minVal = p.val;
+      minIdx = p.idx;
+    }
+    if (p.val > maxVal) {
+      maxVal = p.val;
+      maxIdx = p.idx;
+    }
+  }
+  if (minIdx === maxIdx) return new Set<number>([0, 4]);
+  return new Set<number>([minIdx, maxIdx]);
+}
+
 function SpectatorArenaCanvas({
   mode,
   bout,
@@ -98,13 +133,19 @@ function SpectatorArenaCanvas({
   roundLabel,
   kumite,
   kata,
+  kataPool,
   walkout,
+  shortcutsOpen,
+  onToggleShortcuts,
   onDismissWalkout,
   onClose,
 }: SpectatorArenaCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const walkoutVideoRef = useRef<HTMLVideoElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [internalShortcutsOpen, setInternalShortcutsOpen] = useState(false);
+  const isShortcutsOpen = shortcutsOpen ?? internalShortcutsOpen;
+  const toggleShortcutsModal = onToggleShortcuts ?? (() => setInternalShortcutsOpen((v) => !v));
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [dismissedWalkoutAt, setDismissedWalkoutAt] = useState<number | null>(null);
   const [appSettings, setAppSettings] = useState<AppSettings>(() => loadAppSettings());
@@ -222,7 +263,7 @@ function SpectatorArenaCanvas({
           }
         }
 
-        const res = await fetch('/api/ai/live-commentary', {
+        const res = await fetch(resolveApiUrl('/api/ai/live-commentary'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -387,6 +428,14 @@ function SpectatorArenaCanvas({
   const akaVrAvailable = kumite?.akaVrCard ?? true;
   const aoVrAvailable = kumite?.aoVrCard ?? true;
   const activeReview = showVrBadges ? (kumite?.activeReview ?? null) : null;
+  const isKataPool = mode === 'kata' && Boolean(kataPool);
+  const isKataPoolFinal = Boolean(
+    isKataPool &&
+      kataPool &&
+      kataPool.allScored &&
+      !kataPool.hasUnresolvedTies &&
+      kataPool.standings.length > 0,
+  );
 
   return (
     <div
@@ -554,21 +603,47 @@ function SpectatorArenaCanvas({
       <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-xs md:text-sm font-mono-tabular text-slate-400 flex-wrap">
-            <span>
-              Bout {bout.number} · {mode === 'kumite' ? 'Kumite' : 'Kata'} · {displayRoundLabel}
-            </span>
-            {activeTieBreakRound >= 2 && (
-              <span className="px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-amber-300 text-[11px] font-extrabold uppercase tracking-wide">
-                Round {activeTieBreakRound} · Tie-Break
-              </span>
-            )}
-            {bout.isThirdPlace && (
-              <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-400/50 text-orange-300 text-[11px] font-bold">
-                Bronze Match
-              </span>
-            )}
-            {mode === 'kumite' && kumite && kumite.pointGap > 0 && (
-              <span>· {kumite.pointGap}-Point Gap</span>
+            {isKataPool && kataPool ? (
+              <>
+                <span>
+                  Kata Category Pool · {kataPool.scoredCount} / {kataPool.totalCompetitors} Scored
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded text-[11px] font-extrabold uppercase tracking-wide border ${
+                    isKataPoolFinal
+                      ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-300'
+                      : 'bg-amber-500/20 border-amber-400/70 text-amber-300'
+                  }`}
+                >
+                  {isKataPoolFinal
+                    ? 'Official Top 4 Podium'
+                    : `Performer #${kataPool.activeOrder} of ${kataPool.totalCompetitors}`}
+                </span>
+                {kataPool.hasUnresolvedTies && (
+                  <span className="px-2.5 py-0.5 rounded bg-orange-500/20 border border-orange-400/70 text-orange-300 text-[11px] font-extrabold uppercase tracking-wide">
+                    Tie-Break Round 2 Active
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span>
+                  Bout {bout.number} · {mode === 'kumite' ? 'Kumite' : 'Kata'} · {displayRoundLabel}
+                </span>
+                {activeTieBreakRound >= 2 && (
+                  <span className="px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-amber-300 text-[11px] font-extrabold uppercase tracking-wide">
+                    Round {activeTieBreakRound} · Tie-Break
+                  </span>
+                )}
+                {bout.isThirdPlace && (
+                  <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-400/50 text-orange-300 text-[11px] font-bold">
+                    Bronze Match
+                  </span>
+                )}
+                {mode === 'kumite' && kumite && kumite.pointGap > 0 && (
+                  <span>· {kumite.pointGap}-Point Gap</span>
+                )}
+              </>
             )}
           </div>
           <h2 className="text-xl md:text-3xl font-extrabold tracking-tight text-white truncate mt-0.5">
@@ -576,31 +651,45 @@ function SpectatorArenaCanvas({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 opacity-30 hover:opacity-100 focus-within:opacity-100 transition-opacity">
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            title="Toggle fullscreen (F)"
-            aria-label="Toggle fullscreen"
-            className="p-2 text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors"
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-4 h-4" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="w-4 h-4" aria-hidden="true" />
-            )}
-          </button>
-          {onClose && (
+        <div className="flex items-center gap-2 shrink-0">
+          {mode === 'kumite' && (
             <button
               type="button"
-              onClick={handleExit}
-              title="Exit Arena Display (Esc)"
-              aria-label="Exit Arena Display"
-              className="p-2 text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg transition-colors"
+              onClick={toggleShortcutsModal}
+              title="Kumite Keyboard Shortcuts (?)"
+              aria-label="Kumite Keyboard Shortcuts"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-200 bg-amber-950/60 hover:bg-amber-900/70 border border-amber-500/60 rounded-lg transition-colors shadow-sm"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              <Keyboard className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+              <span>Shortcuts (?)</span>
             </button>
           )}
+          <div className="flex items-center gap-2 opacity-60 hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              title="Toggle fullscreen (F)"
+              aria-label="Toggle fullscreen"
+              className="p-2 text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={handleExit}
+                title="Exit Arena Display (Esc)"
+                aria-label="Exit Arena Display"
+                className="p-2 text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg transition-colors"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -649,7 +738,7 @@ function SpectatorArenaCanvas({
       )}
 
       {/* WINNER ANNOUNCEMENT BANNER */}
-      {isCompleted && bout.winner && (
+      {isCompleted && bout.winner && !isKataPool && (
         <div className="my-4 rounded-xl bg-amber-950/40 border border-amber-400/70 px-6 py-3 flex flex-wrap items-center justify-center gap-3 text-center">
           <Trophy className="w-6 h-6 text-amber-400 shrink-0" aria-hidden="true" />
           <span className="text-lg md:text-2xl font-extrabold text-amber-300 tracking-tight">
@@ -861,6 +950,337 @@ function SpectatorArenaCanvas({
             )}
           </div>
         </div>
+      ) : mode === 'kata' && kataPool ? (
+        (() => {
+          const top4 = kataPool.standings.slice(0, 4);
+          const droppedR1 = getDroppedJudgeIndices(kataPool.activeJudgeScores);
+          const droppedR2 = getDroppedJudgeIndices(kataPool.activeRound2JudgeScores ?? []);
+          const showR2Box = Boolean(
+            kataPool.showRound2 || (kataPool.activeRound2Total && kataPool.activeRound2Total > 0),
+          );
+          const progressPct =
+            kataPool.totalCompetitors > 0
+              ? Math.round((kataPool.scoredCount / kataPool.totalCompetitors) * 100)
+              : 0;
+
+          if (isKataPoolFinal) {
+            const podiumMeta = [
+              {
+                label: '1st Place · Gold',
+                badgeBg: 'bg-amber-400 text-slate-950',
+                cardCls:
+                  'bg-gradient-to-b from-amber-950/75 via-amber-900/35 to-[#0B1220] border-2 border-amber-400 ring-2 ring-amber-400/40',
+                scoreCls: 'text-amber-300',
+              },
+              {
+                label: '2nd Place · Silver',
+                badgeBg: 'bg-slate-200 text-slate-950',
+                cardCls:
+                  'bg-gradient-to-b from-slate-800/75 to-[#0B1220] border-2 border-slate-400/70',
+                scoreCls: 'text-slate-100',
+              },
+              {
+                label: '3rd Place · Bronze',
+                badgeBg: 'bg-orange-400 text-slate-950',
+                cardCls:
+                  'bg-gradient-to-b from-orange-950/65 to-[#0B1220] border-2 border-orange-500/70',
+                scoreCls: 'text-orange-300',
+              },
+              {
+                label: '4th Place',
+                badgeBg: 'bg-slate-700 text-white',
+                cardCls: 'bg-gradient-to-b from-slate-900/90 to-[#0B1220] border border-slate-600',
+                scoreCls: 'text-slate-200',
+              },
+            ];
+
+            return (
+              <div className="flex-1 flex flex-col justify-center gap-6 my-4">
+                <div className="rounded-2xl bg-gradient-to-r from-amber-950/60 via-[#131C31] to-amber-950/60 border border-amber-400/70 px-6 py-4 flex flex-wrap items-center justify-center gap-3 text-center">
+                  <Trophy className="w-7 h-7 text-amber-400 shrink-0" aria-hidden="true" />
+                  <span className="text-xl md:text-3xl font-extrabold text-amber-200 tracking-tight">
+                    Category Champion: {top4[0].name}
+                    {top4[0].dojo ? ` (${top4[0].dojo})` : ''} · {top4[0].totalScore.toFixed(1)} pts
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 items-stretch">
+                  {[0, 1, 2, 3].map((slotIdx) => {
+                    const entry = top4[slotIdx];
+                    const style = podiumMeta[slotIdx];
+                    return (
+                      <div
+                        key={style.label}
+                        className={`rounded-2xl p-6 flex flex-col justify-between text-center ${style.cardCls}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`px-3 py-1 rounded-lg text-xs font-extrabold uppercase tracking-wider font-mono-tabular ${style.badgeBg}`}
+                          >
+                            {style.label}
+                          </span>
+                          <span className="text-xl font-black font-mono-tabular text-slate-400">
+                            #{entry ? entry.rank : slotIdx + 1}
+                          </span>
+                        </div>
+
+                        {entry ? (
+                          <>
+                            <div className="my-5">
+                              <div className="text-2xl md:text-3xl font-extrabold text-white tracking-tight break-words">
+                                {entry.name}
+                              </div>
+                              <div className="text-sm md:text-base text-slate-300 mt-1 truncate">
+                                {entry.dojo || 'Independent'}
+                              </div>
+                            </div>
+
+                            <div className="space-y-3 pt-4 border-t border-slate-700/60">
+                              <div
+                                className={`text-5xl md:text-6xl font-extrabold font-mono-tabular leading-none ${style.scoreCls}`}
+                              >
+                                {entry.totalScore.toFixed(1)}
+                              </div>
+
+                              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                {entry.judgeScores.slice(0, 5).map((s, jIdx) => (
+                                  <span
+                                    key={jIdx}
+                                    className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-700 text-xs font-mono-tabular text-slate-200"
+                                  >
+                                    {typeof s === 'number' ? s.toFixed(1) : '—'}
+                                  </span>
+                                ))}
+                              </div>
+
+                              {(entry.hasRound2 || entry.tieBreakReason) && (
+                                <div className="text-xs font-bold font-mono-tabular text-amber-300">
+                                  {entry.hasRound2 && typeof entry.round2TotalScore === 'number'
+                                    ? `R2 Tie-Break: ${entry.round2TotalScore.toFixed(1)}`
+                                    : entry.tieBreakReason
+                                      ? `Tie-Break: ${entry.tieBreakReason}`
+                                      : ''}
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="my-10 text-sm font-semibold text-slate-500">
+                            No Competitor
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch my-4">
+              {/* LEFT: CURRENT PERFORMER LIVE STAGE (7 cols) */}
+              <div className="lg:col-span-7 rounded-2xl bg-gradient-to-b from-[#131C31] to-[#0B1220] border-2 border-amber-500/60 p-6 md:p-8 flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <span className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs md:text-sm font-extrabold uppercase tracking-wider font-mono-tabular">
+                    Now Performing · #{kataPool.activeOrder} of {kataPool.totalCompetitors}
+                  </span>
+                  <span className="px-3 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-xs md:text-sm font-bold text-amber-200 font-mono-tabular">
+                    {showR2Box ? 'Round 2 Tie-Break Evaluation' : 'Round 1 Evaluation'}
+                  </span>
+                </div>
+
+                <div className="my-5 text-center">
+                  <div className="text-3xl md:text-6xl font-extrabold text-white tracking-tight break-words">
+                    {kataPool.activeName}
+                  </div>
+                  <div className="text-base md:text-2xl text-amber-200/85 font-semibold mt-1.5 truncate">
+                    {kataPool.activeDojo || 'Independent'}
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="grid grid-cols-5 gap-2.5">
+                    {Array.from({ length: 5 }, (_, idx) => {
+                      const val = kataPool.activeJudgeScores[idx];
+                      const isDrop = droppedR1.has(idx);
+                      return (
+                        <div
+                          key={idx}
+                          className={`rounded-xl border py-3 px-2 text-center ${
+                            isDrop
+                              ? 'bg-slate-950/40 border-slate-800 opacity-55'
+                              : 'bg-slate-950/85 border-amber-500/40'
+                          }`}
+                        >
+                          <div className="text-xs font-mono-tabular text-slate-400">
+                            J{idx + 1}
+                            {isDrop ? ' · Drop' : ''}
+                          </div>
+                          <div
+                            className={`text-2xl md:text-4xl font-extrabold font-mono-tabular mt-1 ${
+                              isDrop ? 'text-slate-400 line-through' : 'text-white'
+                            }`}
+                          >
+                            {val !== null && val !== undefined ? val.toFixed(1) : '—'}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="rounded-2xl bg-slate-950/80 border border-amber-500/45 px-6 py-4 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs md:text-sm font-bold uppercase tracking-wider text-amber-300">
+                        Round 1 Trimmed Total
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        5-Judge WKF Pool Scoring (High &amp; Low Dropped)
+                      </div>
+                    </div>
+                    <div className="text-5xl md:text-7xl font-extrabold font-mono-tabular text-amber-400 leading-none">
+                      {kataPool.activeTotal > 0 ? kataPool.activeTotal.toFixed(1) : '0.0'}
+                    </div>
+                  </div>
+
+                  {showR2Box && (
+                    <div className="rounded-2xl bg-orange-950/35 border border-orange-500/60 p-4 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs font-extrabold uppercase tracking-wider text-orange-300">
+                        <span>Round 2 Tie-Break Scores</span>
+                        <span className="font-mono-tabular text-white">
+                          R2 Total: {(kataPool.activeRound2Total ?? 0).toFixed(1)}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-5 gap-2">
+                        {Array.from({ length: 5 }, (_, idx) => {
+                          const val = kataPool.activeRound2JudgeScores?.[idx] ?? null;
+                          const isDrop = droppedR2.has(idx);
+                          return (
+                            <div
+                              key={idx}
+                              className={`rounded-lg border py-2 px-1 text-center ${
+                                isDrop
+                                  ? 'bg-slate-950/40 border-slate-800 opacity-55'
+                                  : 'bg-slate-950/85 border-orange-500/40'
+                              }`}
+                            >
+                              <div className="text-[10px] font-mono-tabular text-orange-200/80">
+                                R2 J{idx + 1}
+                              </div>
+                              <div
+                                className={`text-lg md:text-2xl font-extrabold font-mono-tabular ${
+                                  isDrop ? 'text-slate-400 line-through' : 'text-white'
+                                }`}
+                              >
+                                {val !== null && val !== undefined ? val.toFixed(1) : '—'}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* RIGHT: LIVE TOP 4 LEADERBOARD (5 cols) */}
+              <div className="lg:col-span-5 rounded-2xl bg-[#0B1220] border border-slate-700/80 p-6 flex flex-col justify-between gap-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <Trophy className="w-5 h-5 text-amber-400" aria-hidden="true" />
+                    <h3 className="text-base md:text-xl font-extrabold uppercase tracking-wide text-amber-300">
+                      Live Top 4 Leaders
+                    </h3>
+                  </div>
+                  <span className="text-xs font-mono-tabular text-slate-300">
+                    {kataPool.scoredCount} / {kataPool.totalCompetitors} Scored
+                  </span>
+                </div>
+
+                <div className="flex-1 flex flex-col justify-center gap-3">
+                  {[0, 1, 2, 3].map((slotIdx) => {
+                    const entry = top4[slotIdx];
+                    const isCurrentActive =
+                      Boolean(entry) && entry!.athleteId === kataPool.activeAthleteId;
+                    const rankBadges = [
+                      'bg-amber-400 text-slate-950',
+                      'bg-slate-300 text-slate-950',
+                      'bg-orange-400 text-slate-950',
+                      'bg-slate-700 text-white',
+                    ];
+                    const rankLabels = ['1st · Gold', '2nd · Silver', '3rd · Bronze', '4th Place'];
+
+                    return (
+                      <div
+                        key={slotIdx}
+                        className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-3 transition-all ${
+                          isCurrentActive
+                            ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/60'
+                            : entry?.isUnresolvedTie
+                              ? 'bg-orange-950/30 border-orange-500/60'
+                              : entry
+                                ? 'bg-slate-900/80 border-slate-700/80'
+                                : 'bg-slate-950/50 border-slate-800/70 opacity-60'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-3">
+                          <span
+                            className={`w-9 h-9 rounded-lg flex items-center justify-center text-base font-black font-mono-tabular shrink-0 ${rankBadges[slotIdx]}`}
+                          >
+                            {entry ? entry.rank : slotIdx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                              {rankLabels[slotIdx]}
+                            </div>
+                            <div className="text-base md:text-lg font-extrabold text-white truncate">
+                              {entry ? entry.name : 'Awaiting Competitor'}
+                            </div>
+                            <div className="text-xs text-slate-400 truncate">
+                              {entry ? entry.dojo || 'Independent' : '—'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-2xl md:text-3xl font-extrabold font-mono-tabular text-amber-300 leading-none">
+                            {entry ? entry.totalScore.toFixed(1) : '—'}
+                          </div>
+                          {entry?.isUnresolvedTie ? (
+                            <div className="text-[10px] font-extrabold text-orange-300 mt-1 uppercase">
+                              {entry.hasRound2 ? 'R2 Saved · Wait' : 'TIED · R2 Needed'}
+                            </div>
+                          ) : entry?.hasRound2 && typeof entry.round2TotalScore === 'number' ? (
+                            <div className="text-[10px] font-bold font-mono-tabular text-amber-200 mt-1">
+                              R2: {entry.round2TotalScore.toFixed(1)}
+                            </div>
+                          ) : entry?.tieBreakReason ? (
+                            <div className="text-[10px] font-bold text-emerald-300 mt-1">
+                              TB: {entry.tieBreakReason}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-3 border-t border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-slate-400 font-mono-tabular">
+                    <span>Category Progress</span>
+                    <span>{progressPct}%</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-300"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()
       ) : mode === 'kata' && kata ? (
         <div className="flex-1 flex flex-col justify-center gap-6 my-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
@@ -1008,18 +1428,34 @@ function SpectatorArenaCanvas({
               AKA: [1/2/3] +1/+2/+3 · [Q] -1 · [A/Z] ±Pen · [S] Senshu
             </span>
             <span className="text-slate-300">
-              [Space] Start/Pause · [R] Reset Clock · [F] Fullscreen{onClose ? ' · [Esc] Exit' : ''}
+              [Space] Start/Pause · [R] Reset
+              {kumite?.walkoutEnabled ? ' · [W] Walkout' : ''}
+              {kumite?.replayEnabled ? ' · [V] Replay' : ''}
+              {kumite?.onOpenHantei ? ' · [H] Hantei' : ''}
+              {kumite?.onCompleteBout ? ' · [C] Complete' : ''} · [F] Fullscreen
+              {onClose ? ' · [T/Esc] Exit' : ''}
             </span>
-            <span className="text-blue-300 font-semibold">
-              AO: [8/9/0] +1/+2/+3 · [P] -1 · [K/M] ±Pen · [L] Senshu
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-blue-300 font-semibold">
+                AO: [8/9/0] +1/+2/+3 · [P] -1 · [K/M] ±Pen · [L] Senshu
+              </span>
+              <button
+                type="button"
+                onClick={toggleShortcutsModal}
+                className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-amber-500/50 text-amber-300 hover:text-amber-200 font-semibold whitespace-nowrap transition-colors"
+              >
+                [?] Shortcuts
+              </button>
+            </div>
           </>
         ) : (
           <>
             <span className="text-slate-400">
-              {kata?.judgingSystem === 'flags'
-                ? 'WKF Flag System: Majority vote decides winner'
-                : 'Live Spectator Feed · Auto-Synced 5-Judge Kata Panel'}
+              {isKataPool
+                ? 'Live Kata Category Pool · Auto-Synced Performer & Top 4 Podium'
+                : kata?.judgingSystem === 'flags'
+                  ? 'WKF Flag System: Majority vote decides winner'
+                  : 'Live Spectator Feed · Auto-Synced 5-Judge Kata Panel'}
             </span>
             <span className="text-slate-300">
               [F] Fullscreen{onClose ? ' · [Esc] Exit' : ''}
@@ -1027,6 +1463,316 @@ function SpectatorArenaCanvas({
           </>
         )}
       </div>
+
+      {/* KUMITE ARENA KEYBOARD SHORTCUTS OVERLAY */}
+      {mode === 'kumite' && isShortcutsOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4"
+          onClick={toggleShortcutsModal}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Kumite Arena Display Shortcuts"
+            className="w-full max-w-2xl rounded-2xl bg-[#111827] border border-slate-700 p-6 shadow-2xl text-xs max-h-[90vh] overflow-y-auto scrollbar-thin"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  Kumite Arena Display Shortcuts &amp; Quick Controls
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Press any shortcut key directly on Arena Display, or click any control below.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={toggleShortcutsModal}
+                aria-label="Close shortcuts dialog"
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg bg-slate-900 border border-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-5 mt-4">
+              <div className="space-y-2">
+                <div className="font-bold text-red-300">AKA (Red · Left)</div>
+                <div className="flex items-center justify-between border-b border-slate-800/80 py-1.5 gap-2">
+                  <span className="text-slate-300">Yuko / Waza / Ippon</span>
+                  <div className="flex items-center gap-1">
+                    {([
+                      { key: '1', delta: 1, label: '+1' },
+                      { key: '2', delta: 2, label: '+2' },
+                      { key: '3', delta: 3, label: '+3' },
+                    ] as const).map((item) =>
+                      kumite?.onScoreChange ? (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => void kumite.onScoreChange?.('aka', item.delta)}
+                          className="px-2 py-0.5 rounded bg-red-950/70 hover:bg-red-800 border border-red-700/70 text-white font-mono-tabular font-semibold"
+                        >
+                          {item.key} ({item.label})
+                        </button>
+                      ) : (
+                        <span key={item.key} className="font-mono-tabular text-white font-semibold">
+                          {item.key}
+                        </span>
+                      ),
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-800/80 py-1.5 gap-2">
+                  <span className="text-slate-300">Subtract 1 Point</span>
+                  {kumite?.onScoreChange ? (
+                    <button
+                      type="button"
+                      onClick={() => void kumite.onScoreChange?.('aka', -1)}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 font-mono-tabular text-white font-semibold"
+                    >
+                      Q (-1)
+                    </button>
+                  ) : (
+                    <span className="font-mono-tabular text-white font-semibold">Q</span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-800/80 py-1.5 gap-2">
+                  <span className="text-slate-300">Add / Undo Penalty</span>
+                  <div className="flex items-center gap-1">
+                    {kumite?.onPenaltyChange ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void kumite.onPenaltyChange?.('aka', 1)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 font-mono-tabular text-white font-semibold"
+                        >
+                          A (+Pen)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void kumite.onPenaltyChange?.('aka', -1)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 font-mono-tabular text-white font-semibold"
+                        >
+                          Z (-Pen)
+                        </button>
+                      </>
+                    ) : (
+                      <span className="font-mono-tabular text-white font-semibold">A / Z</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between py-1.5 gap-2">
+                  <span className="text-slate-300">Toggle Senshu</span>
+                  {kumite?.onToggleSenshu ? (
+                    <button
+                      type="button"
+                      onClick={() => void kumite.onToggleSenshu?.('aka')}
+                      className="px-2 py-0.5 rounded bg-amber-950/60 hover:bg-amber-900 border border-amber-600/70 font-mono-tabular text-amber-200 font-semibold"
+                    >
+                      S (Senshu)
+                    </button>
+                  ) : (
+                    <span className="font-mono-tabular text-white font-semibold">S</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="font-bold text-blue-300">AO (Blue · Right)</div>
+                <div className="flex items-center justify-between border-b border-slate-800/80 py-1.5 gap-2">
+                  <span className="text-slate-300">Yuko / Waza / Ippon</span>
+                  <div className="flex items-center gap-1">
+                    {([
+                      { key: '8', delta: 1, label: '+1' },
+                      { key: '9', delta: 2, label: '+2' },
+                      { key: '0', delta: 3, label: '+3' },
+                    ] as const).map((item) =>
+                      kumite?.onScoreChange ? (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => void kumite.onScoreChange?.('ao', item.delta)}
+                          className="px-2 py-0.5 rounded bg-blue-950/70 hover:bg-blue-800 border border-blue-700/70 text-white font-mono-tabular font-semibold"
+                        >
+                          {item.key} ({item.label})
+                        </button>
+                      ) : (
+                        <span key={item.key} className="font-mono-tabular text-white font-semibold">
+                          {item.key}
+                        </span>
+                      ),
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-800/80 py-1.5 gap-2">
+                  <span className="text-slate-300">Subtract 1 Point</span>
+                  {kumite?.onScoreChange ? (
+                    <button
+                      type="button"
+                      onClick={() => void kumite.onScoreChange?.('ao', -1)}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 font-mono-tabular text-white font-semibold"
+                    >
+                      P (-1)
+                    </button>
+                  ) : (
+                    <span className="font-mono-tabular text-white font-semibold">P</span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-800/80 py-1.5 gap-2">
+                  <span className="text-slate-300">Add / Undo Penalty</span>
+                  <div className="flex items-center gap-1">
+                    {kumite?.onPenaltyChange ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void kumite.onPenaltyChange?.('ao', 1)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 font-mono-tabular text-white font-semibold"
+                        >
+                          K (+Pen)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void kumite.onPenaltyChange?.('ao', -1)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 font-mono-tabular text-white font-semibold"
+                        >
+                          M (-Pen)
+                        </button>
+                      </>
+                    ) : (
+                      <span className="font-mono-tabular text-white font-semibold">K / M</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between py-1.5 gap-2">
+                  <span className="text-slate-300">Toggle Senshu</span>
+                  {kumite?.onToggleSenshu ? (
+                    <button
+                      type="button"
+                      onClick={() => void kumite.onToggleSenshu?.('ao')}
+                      className="px-2 py-0.5 rounded bg-amber-950/60 hover:bg-amber-900 border border-amber-600/70 font-mono-tabular text-amber-200 font-semibold"
+                    >
+                      L (Senshu)
+                    </button>
+                  ) : (
+                    <span className="font-mono-tabular text-white font-semibold">L</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                disabled={!kumite?.onStartTimer && !kumite?.onPauseTimer}
+                onClick={() => {
+                  if (kumite?.timerRunning) {
+                    void kumite.onPauseTimer?.();
+                  } else {
+                    kumite?.onStartTimer?.();
+                  }
+                }}
+                className="text-left bg-slate-900 hover:bg-slate-800 disabled:hover:bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 transition-colors"
+              >
+                <div className="font-mono-tabular text-white font-bold">Space</div>
+                <div className="text-slate-400 mt-0.5">
+                  {kumite?.timerRunning ? 'Pause Clock (Yame)' : 'Start / Resume Clock'}
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={!kumite?.onResetClock}
+                onClick={() => kumite?.onResetClock?.()}
+                className="text-left bg-slate-900 hover:bg-slate-800 disabled:hover:bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 transition-colors"
+              >
+                <div className="font-mono-tabular text-white font-bold">R</div>
+                <div className="text-slate-400 mt-0.5">Reset Clock</div>
+              </button>
+              {kumite?.onCompleteBout && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleShortcutsModal();
+                    kumite.onCompleteBout?.();
+                  }}
+                  className="text-left bg-slate-900 hover:bg-slate-800 border border-emerald-700/60 rounded-lg px-3 py-2 transition-colors"
+                >
+                  <div className="font-mono-tabular text-emerald-300 font-bold">C</div>
+                  <div className="text-slate-300 mt-0.5">Complete Bout</div>
+                </button>
+              )}
+              {kumite?.onOpenHantei && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleShortcutsModal();
+                    kumite.onOpenHantei?.();
+                  }}
+                  className="text-left bg-slate-900 hover:bg-slate-800 border border-amber-700/60 rounded-lg px-3 py-2 transition-colors"
+                >
+                  <div className="font-mono-tabular text-amber-300 font-bold">H</div>
+                  <div className="text-slate-300 mt-0.5">Hantei Panel</div>
+                </button>
+              )}
+              {kumite?.walkoutEnabled && (
+                <button
+                  type="button"
+                  disabled={!kumite.onTriggerWalkout}
+                  onClick={() => {
+                    toggleShortcutsModal();
+                    kumite.onTriggerWalkout?.();
+                  }}
+                  className="text-left bg-slate-900 hover:bg-slate-800 disabled:hover:bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 transition-colors"
+                >
+                  <div className="font-mono-tabular text-white font-bold">W</div>
+                  <div className="text-slate-400 mt-0.5">Fight Card Walkout</div>
+                </button>
+              )}
+              {kumite?.replayEnabled && (
+                <button
+                  type="button"
+                  disabled={!kumite.onOpenReplay}
+                  onClick={() => {
+                    toggleShortcutsModal();
+                    kumite.onOpenReplay?.();
+                  }}
+                  className="text-left bg-slate-900 hover:bg-slate-800 disabled:hover:bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 transition-colors"
+                >
+                  <div className="font-mono-tabular text-white font-bold">V</div>
+                  <div className="text-slate-400 mt-0.5">Video Replay (VR)</div>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="text-left bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg px-3 py-2 transition-colors"
+              >
+                <div className="font-mono-tabular text-white font-bold">F</div>
+                <div className="text-slate-400 mt-0.5">Fullscreen</div>
+              </button>
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={handleExit}
+                  className="text-left bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg px-3 py-2 transition-colors"
+                >
+                  <div className="font-mono-tabular text-white font-bold">T / Esc</div>
+                  <div className="text-slate-400 mt-0.5">Exit TV Mode</div>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={toggleShortcutsModal}
+                className="text-left bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg px-3 py-2 transition-colors"
+              >
+                <div className="font-mono-tabular text-amber-300 font-bold">?</div>
+                <div className="text-slate-400 mt-0.5">Close Shortcuts</div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1039,7 +1785,9 @@ interface ArenaDisplayModalProps {
   roundLabel?: string;
   kumite?: KumiteArenaState;
   kata?: KataArenaState;
+  kataPool?: LiveArenaKataPoolState;
   walkout?: LiveArenaWalkoutOverlay | null;
+  suppressKeys?: boolean;
   onDismissWalkout?: () => void;
   onClose: () => void;
 }
@@ -1052,14 +1800,21 @@ export function ArenaDisplayModal({
   roundLabel,
   kumite,
   kata,
+  kataPool,
   walkout,
+  suppressKeys = false,
   onDismissWalkout,
   onClose,
 }: ArenaDisplayModalProps) {
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
 
+  useEffect(() => {
+    if (!open) setShortcutsOpen(false);
+  }, [open]);
+
   keyHandlerRef.current = (e: KeyboardEvent) => {
-    if (!open) return;
+    if (!open || suppressKeys) return;
 
     const target = e.target as HTMLElement | null;
     if (
@@ -1076,12 +1831,24 @@ export function ArenaDisplayModal({
 
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
       }
       onClose();
       return;
     }
+
+    if ((e.key === '?' || e.key === '/') && mode === 'kumite') {
+      e.preventDefault();
+      setShortcutsOpen((v) => !v);
+      return;
+    }
+
+    if (shortcutsOpen) return;
 
     const key = e.key.toLowerCase();
 
@@ -1096,6 +1863,39 @@ export function ArenaDisplayModal({
     }
 
     if (mode !== 'kumite' || !kumite) return;
+
+    if (key === 't') {
+      e.preventDefault();
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+      onClose();
+      return;
+    }
+
+    if (key === 'w' && kumite.walkoutEnabled && kumite.onTriggerWalkout) {
+      e.preventDefault();
+      kumite.onTriggerWalkout();
+      return;
+    }
+
+    if (key === 'v' && kumite.replayEnabled && kumite.onOpenReplay) {
+      e.preventDefault();
+      kumite.onOpenReplay();
+      return;
+    }
+
+    if (key === 'h' && kumite.onOpenHantei) {
+      e.preventDefault();
+      kumite.onOpenHantei();
+      return;
+    }
+
+    if (key === 'c' && kumite.onCompleteBout) {
+      e.preventDefault();
+      kumite.onCompleteBout();
+      return;
+    }
 
     if (e.code === 'Space' || e.key === ' ') {
       e.preventDefault();
@@ -1182,7 +1982,10 @@ export function ArenaDisplayModal({
         roundLabel={roundLabel}
         kumite={kumite}
         kata={kata}
+        kataPool={kataPool}
         walkout={walkout}
+        shortcutsOpen={shortcutsOpen}
+        onToggleShortcuts={() => setShortcutsOpen((v) => !v)}
         onDismissWalkout={onDismissWalkout}
         onClose={onClose}
       />
@@ -1192,6 +1995,7 @@ export function ArenaDisplayModal({
 
 export function SpectatorArenaPage() {
   const [snapshot, setSnapshot] = useState<LiveArenaSnapshot | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
     return subscribeLiveArena((next) => {
@@ -1202,6 +2006,16 @@ export function SpectatorArenaPage() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && shortcutsOpen) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+      if ((e.key === '?' || e.key === '/') && snapshot?.mode === 'kumite') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
       if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         if (!document.fullscreenElement) {
@@ -1213,7 +2027,7 @@ export function SpectatorArenaPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [shortcutsOpen, snapshot?.mode]);
 
   return (
     <SpectatorArenaCanvas
@@ -1223,7 +2037,10 @@ export function SpectatorArenaPage() {
       roundLabel={snapshot?.roundLabel}
       kumite={snapshot?.kumite}
       kata={snapshot?.kata}
+      kataPool={snapshot?.kataPool}
       walkout={snapshot?.walkout}
+      shortcutsOpen={shortcutsOpen}
+      onToggleShortcuts={() => setShortcutsOpen((v) => !v)}
     />
   );
 }

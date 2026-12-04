@@ -18,12 +18,12 @@ import type {
 } from '../types';
 import { loadAppSettings } from './appSettings';
 import {
+  analyzeKataPoolStandings,
   assignKataDivision,
   assignKumiteDivision,
   buildDojoSeparatedRound1,
   buildRandomRound1,
   calcKataTotal,
-  rankKataPoolEntries,
   resolveKataOutcome,
   WKF_STANDARD_DIVISIONS,
 } from './tournament';
@@ -1000,8 +1000,12 @@ export function saveKataPoolEntryLocal(
           updatedAt: new Date().toISOString(),
         },
       };
-      const ranked = rankKataPoolEntries(Object.values(nextPool));
-      const topOne = ranked[0];
+      const analysis = analyzeKataPoolStandings(Object.values(nextPool));
+      const candidateTop = analysis.rankedEntries[0];
+      const topOne =
+        candidateTop && !analysis.byAthleteId[candidateTop.athleteId]?.isUnresolvedTie
+          ? candidateTop
+          : null;
       return {
         ...br,
         kataMode: br.kataMode ?? 'pool',
@@ -1025,8 +1029,12 @@ export function deleteKataPoolEntryLocal(
       if (br.id !== bracketId) return br;
       const nextPool: Record<string, KataPoolScoreEntry> = { ...(br.kataPoolScores ?? {}) };
       delete nextPool[athleteId];
-      const ranked = rankKataPoolEntries(Object.values(nextPool));
-      const topOne = ranked[0];
+      const analysis = analyzeKataPoolStandings(Object.values(nextPool));
+      const candidateTop = analysis.rankedEntries[0];
+      const topOne =
+        candidateTop && !analysis.byAthleteId[candidateTop.athleteId]?.isUnresolvedTie
+          ? candidateTop
+          : null;
       return {
         ...br,
         kataPoolScores: Object.keys(nextPool).length > 0 ? nextPool : undefined,
@@ -1049,10 +1057,12 @@ export function setBracketKataModeLocal(
       if (br.id !== bracketId) return br;
       let nextChampion = br.champion;
       if (kataMode === 'pool') {
-        const ranked = rankKataPoolEntries(Object.values(br.kataPoolScores ?? {}));
-        nextChampion = ranked[0]
-          ? { id: ranked[0].athleteId, name: ranked[0].name, dojo: ranked[0].dojo }
-          : null;
+        const analysis = analyzeKataPoolStandings(Object.values(br.kataPoolScores ?? {}));
+        const candidateTop = analysis.rankedEntries[0];
+        nextChampion =
+          candidateTop && !analysis.byAthleteId[candidateTop.athleteId]?.isUnresolvedTie
+            ? { id: candidateTop.athleteId, name: candidateTop.name, dojo: candidateTop.dojo }
+            : null;
       } else {
         const finalRound = br.rounds[br.rounds.length - 1] ?? [];
         const finalBout = finalRound.find((b) => !b.isThirdPlace) ?? finalRound[0];

@@ -1,0 +1,441 @@
+{
+  "meta": {
+    "initial_wkf_seeded": "1"
+  },
+  "divisions": {
+    "_e4262b085677": {
+      "id": "_e4262b085677",
+      "discipline": "kata",
+      "name": "Children U10 Male Kata",
+      "gender": "Male",
+      "min_age": 6,
+      "max_age": 9,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_06ded37c5c63": {
+      "id": "_06ded37c5c63",
+      "discipline": "kata",
+      "name": "Children U10 Female Kata",
+      "gender": "Female",
+      "min_age": 6,
+      "max_age": 9,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_ad285dedc123": {
+      "id": "_ad285dedc123",
+      "discipline": "kata",
+      "name": "Youth U14 Male Kata",
+      "gender": "Male",
+      "min_age": 10,
+      "max_age": 13,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_fa7dc8dfd95d": {
+      "id": "_fa7dc8dfd95d",
+      "discipline": "kata",
+      "name": "Youth U14 Female Kata",
+      "gender": "Female",
+      "min_age": 10,
+      "max_age": 13,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_d629208d986a": {
+      "id": "_d629208d986a",
+      "discipline": "kata",
+      "name": "Cadet Male Kata (14-15)",
+      "gender": "Male",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_affb3dad34c3": {
+      "id": "_affb3dad34c3",
+      "discipline": "kata",
+      "name": "Cadet Female Kata (14-15)",
+      "gender": "Female",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_585af7167c6d": {
+      "id": "_585af7167c6d",
+      "discipline": "kata",
+      "name": "Junior Male Kata (16-17)",
+      "gender": "Male",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_ff50ebc95b0e": {
+      "id": "_ff50ebc95b0e",
+      "discipline": "kata",
+      "name": "Junior Female Kata (16-17)",
+      "gender": "Female",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_8edbbeabeb31": {
+      "id": "_8edbbeabeb31",
+      "discipline": "kata",
+      "name": "Senior Male Kata (18+)",
+      "gender": "Male",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_ca3cb5bf97dc": {
+      "id": "_ca3cb5bf97dc",
+      "discipline": "kata",
+      "name": "Senior Female Kata (18+)",
+      "gender": "Female",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_272ee984d602": {
+      "id": "_272ee984d602",
+      "discipline": "kumite",
+      "name": "Youth Male Kumite -40kg",
+      "gender": "Male",
+      "min_age": 10,
+      "max_age": 13,
+      "max_weight": 40,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_6e46d132a2a5": {
+      "id": "_6e46d132a2a5",
+      "discipline": "kumite",
+      "name": "Youth Male Kumite -50kg",
+      "gender": "Male",
+      "min_age": 10,
+      "max_age": 13,
+      "max_weight": 50,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_7907f3447810": {
+      "id": "_7907f3447810",
+      "discipline": "kumite",
+      "name": "Youth Male Kumite +50kg",
+      "gender": "Male",
+      "min_age": 10,
+      "max_age": 13,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_04e0ef72bab2": {
+      "id": "_04e0ef72bab2",
+      "discipline": "kumite",
+      "name": "Youth Female Kumite -40kg",
+      "gender": "Female",
+      "min_age": 10,
+      "max_age": 13,
+      "max_weight": 40,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_d1c6879877a5": {
+      "id": "_d1c6879877a5",
+      "discipline": "kumite",
+      "name": "Youth Female Kumite +40kg",
+      "gender": "Female",
+      "min_age": 10,
+      "max_age": 13,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_c2b57d9a7bc9": {
+      "id": "_c2b57d9a7bc9",
+      "discipline": "kumite",
+      "name": "Cadet Male Kumite -52kg",
+      "gender": "Male",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 52,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_bdda10cc865e": {
+      "id": "_bdda10cc865e",
+      "discipline": "kumite",
+      "name": "Cadet Male Kumite -57kg",
+      "gender": "Male",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 57,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_166eebdc181e": {
+      "id": "_166eebdc181e",
+      "discipline": "kumite",
+      "name": "Cadet Male Kumite -63kg",
+      "gender": "Male",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 63,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_ddaf6790fde5": {
+      "id": "_ddaf6790fde5",
+      "discipline": "kumite",
+      "name": "Cadet Male Kumite -70kg",
+      "gender": "Male",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 70,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_80b2e42b9c7c": {
+      "id": "_80b2e42b9c7c",
+      "discipline": "kumite",
+      "name": "Cadet Male Kumite +70kg",
+      "gender": "Male",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_dc8bda260814": {
+      "id": "_dc8bda260814",
+      "discipline": "kumite",
+      "name": "Cadet Female Kumite -47kg",
+      "gender": "Female",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 47,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_fb8d45fb72a2": {
+      "id": "_fb8d45fb72a2",
+      "discipline": "kumite",
+      "name": "Cadet Female Kumite -54kg",
+      "gender": "Female",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 54,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_4186819227d6": {
+      "id": "_4186819227d6",
+      "discipline": "kumite",
+      "name": "Cadet Female Kumite +54kg",
+      "gender": "Female",
+      "min_age": 14,
+      "max_age": 15,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_7b09fcc36058": {
+      "id": "_7b09fcc36058",
+      "discipline": "kumite",
+      "name": "Junior Male Kumite -55kg",
+      "gender": "Male",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 55,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_c9afb79df9aa": {
+      "id": "_c9afb79df9aa",
+      "discipline": "kumite",
+      "name": "Junior Male Kumite -61kg",
+      "gender": "Male",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 61,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_85b7a6beb09c": {
+      "id": "_85b7a6beb09c",
+      "discipline": "kumite",
+      "name": "Junior Male Kumite -68kg",
+      "gender": "Male",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 68,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_d6ff00764de5": {
+      "id": "_d6ff00764de5",
+      "discipline": "kumite",
+      "name": "Junior Male Kumite -76kg",
+      "gender": "Male",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 76,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_6499d48204b9": {
+      "id": "_6499d48204b9",
+      "discipline": "kumite",
+      "name": "Junior Male Kumite +76kg",
+      "gender": "Male",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_81e434cb777e": {
+      "id": "_81e434cb777e",
+      "discipline": "kumite",
+      "name": "Junior Female Kumite -48kg",
+      "gender": "Female",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 48,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_5955f7fa49ac": {
+      "id": "_5955f7fa49ac",
+      "discipline": "kumite",
+      "name": "Junior Female Kumite -53kg",
+      "gender": "Female",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 53,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_d0eedb75a0ac": {
+      "id": "_d0eedb75a0ac",
+      "discipline": "kumite",
+      "name": "Junior Female Kumite -59kg",
+      "gender": "Female",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 59,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_5f9608171920": {
+      "id": "_5f9608171920",
+      "discipline": "kumite",
+      "name": "Junior Female Kumite -66kg",
+      "gender": "Female",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 66,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_8a5e77e1bf8e": {
+      "id": "_8a5e77e1bf8e",
+      "discipline": "kumite",
+      "name": "Junior Female Kumite +66kg",
+      "gender": "Female",
+      "min_age": 16,
+      "max_age": 17,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_d67e3cce4523": {
+      "id": "_d67e3cce4523",
+      "discipline": "kumite",
+      "name": "Senior Male Kumite -60kg",
+      "gender": "Male",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 60,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_2d198cecd948": {
+      "id": "_2d198cecd948",
+      "discipline": "kumite",
+      "name": "Senior Male Kumite -67kg",
+      "gender": "Male",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 67,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_9f667619cf33": {
+      "id": "_9f667619cf33",
+      "discipline": "kumite",
+      "name": "Senior Male Kumite -75kg",
+      "gender": "Male",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 75,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_715c377906dd": {
+      "id": "_715c377906dd",
+      "discipline": "kumite",
+      "name": "Senior Male Kumite -84kg",
+      "gender": "Male",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 84,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_5b4e0923a466": {
+      "id": "_5b4e0923a466",
+      "discipline": "kumite",
+      "name": "Senior Male Kumite +84kg",
+      "gender": "Male",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_1dfdc832440f": {
+      "id": "_1dfdc832440f",
+      "discipline": "kumite",
+      "name": "Senior Female Kumite -50kg",
+      "gender": "Female",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 50,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_e08468d9b28f": {
+      "id": "_e08468d9b28f",
+      "discipline": "kumite",
+      "name": "Senior Female Kumite -55kg",
+      "gender": "Female",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 55,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_7fe1758afc08": {
+      "id": "_7fe1758afc08",
+      "discipline": "kumite",
+      "name": "Senior Female Kumite -61kg",
+      "gender": "Female",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 61,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_57138f3b81b9": {
+      "id": "_57138f3b81b9",
+      "discipline": "kumite",
+      "name": "Senior Female Kumite -68kg",
+      "gender": "Female",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 68,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    },
+    "_057e2491f651": {
+      "id": "_057e2491f651",
+      "discipline": "kumite",
+      "name": "Senior Female Kumite +68kg",
+      "gender": "Female",
+      "min_age": 18,
+      "max_age": 999,
+      "max_weight": 0,
+      "created_at": "2026-12-03T12:46:39.134Z"
+    }
+  },
+  "athletes": {},
+  "brackets": {},
+  "bouts": {},
+  "kata_scores": {}
+}

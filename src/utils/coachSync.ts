@@ -6,6 +6,7 @@ import type {
   TournamentState,
 } from '../types';
 import type { LiveArenaSnapshot } from './arenaSync';
+import { hasActiveBackendServer, resolveApiUrl, resolveWsUrl } from './serverEndpoint';
 
 export interface CoachStateResponse {
   requests: CoachRequest[];
@@ -40,20 +41,14 @@ export type CoachWsMessage =
       arenaSnapshot: LiveArenaSnapshot | null;
     };
 
-function isStandaloneFile(): boolean {
-  return typeof window !== 'undefined' && window.location.protocol === 'file:';
-}
-
 export function getCoachWebSocketUrl(): string | null {
-  if (typeof window === 'undefined' || isStandaloneFile()) return null;
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws/coach`;
+  return resolveWsUrl('/ws/coach');
 }
 
 export async function fetchCoachState(tatami?: string): Promise<CoachStateResponse | null> {
-  if (typeof window === 'undefined' || isStandaloneFile()) return null;
+  if (typeof window === 'undefined' || !hasActiveBackendServer()) return null;
   const query = tatami ? `?tatami=${encodeURIComponent(tatami)}` : '';
-  const res = await fetch(`/api/coach/state${query}`, { cache: 'no-store' });
+  const res = await fetch(resolveApiUrl(`/api/coach/state${query}`), { cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to load coach state.');
   return (await res.json()) as CoachStateResponse;
 }
@@ -69,7 +64,7 @@ export async function submitCoachRequest(payload: {
   dojo: string;
   note: string;
 }): Promise<CoachRequest> {
-  const res = await fetch('/api/coach/requests', {
+  const res = await fetch(resolveApiUrl('/api/coach/requests'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -90,7 +85,7 @@ export async function resolveCoachRequest(
   status: Exclude<CoachRequestStatus, 'pending'>,
   resolutionNote?: string,
 ): Promise<CoachRequest> {
-  const res = await fetch(`/api/coach/requests/${encodeURIComponent(id)}`, {
+  const res = await fetch(resolveApiUrl(`/api/coach/requests/${encodeURIComponent(id)}`), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status, resolutionNote }),

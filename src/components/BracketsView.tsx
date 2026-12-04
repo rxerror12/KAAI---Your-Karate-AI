@@ -31,6 +31,7 @@ import type {
   BoutSide,
   Bracket,
   KataJudgingMode,
+  KataPoolScoreEntry,
   ManualBoutEditPayload,
   PodiumSlots,
   SecurityStatus,
@@ -90,6 +91,7 @@ interface BracketsViewProps {
     },
   ) => Promise<void>;
   onDeleteKataPoolEntry: (bracketId: string, athleteId: string) => Promise<void>;
+  onKataPoolCompleted?: (payload: { bracket: Bracket; ranked: KataPoolScoreEntry[] }) => void;
   onSetBracketKataMode: (bracketId: string, kataMode: KataJudgingMode) => Promise<void>;
   onSetBracketTatami?: (bracketId: string, tatami: string | null) => Promise<void>;
   onOpenSecuritySettings: () => void;
@@ -112,6 +114,7 @@ export function BracketsView({
   onUpdateBracketPodium,
   onSaveKataPoolEntry,
   onDeleteKataPoolEntry,
+  onKataPoolCompleted,
   onSetBracketKataMode,
   onSetBracketTatami,
   onOpenSecuritySettings,
@@ -2096,6 +2099,7 @@ export function BracketsView({
         onClose={() => setKataPoolTarget(null)}
         onSavePoolEntry={onSaveKataPoolEntry}
         onDeletePoolEntry={onDeleteKataPoolEntry}
+        onPoolCompleted={onKataPoolCompleted}
         onNotify={onNotify}
       />
 

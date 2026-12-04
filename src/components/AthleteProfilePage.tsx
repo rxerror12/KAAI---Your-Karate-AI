@@ -32,6 +32,7 @@ import {
   downloadCertificatesPdf,
   loadCertificateSettings,
 } from '../utils/pdfPassesAndCerts';
+import { hasActiveBackendServer, resolveApiUrl } from '../utils/serverEndpoint';
 
 interface AthleteProfilePageProps {
   athleteIdOverride?: string | null;
@@ -80,12 +81,11 @@ export function AthleteProfilePage({
 
     setRefreshing(true);
     try {
-      // 1. Try live server when online & not file://
+      // 1. Try live server when online & server connected
       const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-      const isFile = typeof window !== 'undefined' && window.location.protocol === 'file:';
-      if (isOnline && !isFile) {
+      if (isOnline && hasActiveBackendServer()) {
         try {
-          const res = await fetch('/api/state', { cache: 'no-store' });
+          const res = await fetch(resolveApiUrl('/api/state'), { cache: 'no-store' });
           if (res.ok) {
             const serverState = (await res.json()) as TournamentState;
             const found = serverState.athletes?.find((a) => a.id === targetId);

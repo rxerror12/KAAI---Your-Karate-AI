@@ -341,9 +341,14 @@ function getKataScoreMetrics(scores?: Array<number | null>): {
   return { validCount: valid.length, trimmed, fullSum, min, max };
 }
 
+function getKataR1TieKey(r1: ReturnType<typeof getKataScoreMetrics>): string {
+  return `${r1.trimmed}|${r1.fullSum}|${r1.min}|${r1.max}`;
+}
+
 function compareKataPoolMetrics(
   a: { r1: ReturnType<typeof getKataScoreMetrics>; r2: ReturnType<typeof getKataScoreMetrics>; hasR2: boolean },
   b: { r1: ReturnType<typeof getKataScoreMetrics>; r2: ReturnType<typeof getKataScoreMetrics>; hasR2: boolean },
+  allowR2Comparison = true,
 ): { diff: number; reason: string | null; exactTie: boolean } {
   if (b.r1.trimmed !== a.r1.trimmed) {
     return { diff: b.r1.trimmed - a.r1.trimmed, reason: null, exactTie: false };
@@ -358,10 +363,12 @@ function compareKataPoolMetrics(
     return { diff: b.r1.max - a.r1.max, reason: 'Highest Score', exactTie: false };
   }
 
-  // Round 1 is completely identical (trimmed, fullSum, min, max all equal) -> check Round 2!
-  if (a.hasR2 !== b.hasR2) {
-    return { diff: b.hasR2 ? 1 : -1, reason: 'Round 2 Scored', exactTie: false };
+  // Round 1 is completely identical (trimmed, fullSum, min, max all equal).
+  // Do NOT break the tie until EVERY competitor in this tie group has entered Round 2.
+  if (!allowR2Comparison) {
+    return { diff: 0, reason: null, exactTie: true };
   }
+
   if (a.hasR2 && b.hasR2) {
     if (b.r2.trimmed !== a.r2.trimmed) {
       return { diff: b.r2.trimmed - a.r2.trimmed, reason: 'Round 2', exactTie: false };
@@ -399,6 +406,8 @@ export function analyzeKataPoolStandings(
     }
   >();
 
+  const r1Groups = new Map<string, string[]>();
+
   for (const e of validEntries) {
     const r1 = getKataScoreMetrics(e.judgeScores);
     const r2 = getKataScoreMetrics(e.round2JudgeScores);
@@ -406,12 +415,27 @@ export function analyzeKataPoolStandings(
       r2.validCount >= 3 &&
       (typeof e.round2TotalScore === 'number' ? e.round2TotalScore > 0 : r2.trimmed > 0);
     metricById.set(e.athleteId, { r1, r2, hasR2 });
+
+    const r1Key = getKataR1TieKey(r1);
+    const group = r1Groups.get(r1Key) ?? [];
+    group.push(e.athleteId);
+    r1Groups.set(r1Key, group);
+  }
+
+  const r1GroupComplete = new Map<string, boolean>();
+  for (const [key, ids] of r1Groups.entries()) {
+    r1GroupComplete.set(
+      key,
+      ids.length <= 1 || ids.every((id) => Boolean(metricById.get(id)?.hasR2)),
+    );
   }
 
   const rankedEntries = [...validEntries].sort((a, b) => {
     const ma = metricById.get(a.athleteId)!;
     const mb = metricById.get(b.athleteId)!;
-    const cmp = compareKataPoolMetrics(ma, mb);
+    const r1Key = getKataR1TieKey(ma.r1);
+    const allowR2 = Boolean(r1GroupComplete.get(r1Key));
+    const cmp = compareKataPoolMetrics(ma, mb, allowR2);
     return cmp.diff !== 0 ? cmp.diff : a.name.localeCompare(b.name);
   });
 
@@ -421,6 +445,8 @@ export function analyzeKataPoolStandings(
   for (let i = 0; i < rankedEntries.length; i++) {
     const entry = rankedEntries[i];
     const m = metricById.get(entry.athleteId)!;
+    const r1Key = getKataR1TieKey(m.r1);
+    const allowR2 = Boolean(r1GroupComplete.get(r1Key));
     const prev = i > 0 ? rankedEntries[i - 1] : null;
     const next = i < rankedEntries.length - 1 ? rankedEntries[i + 1] : null;
     const prevM = prev ? metricById.get(prev.athleteId)! : null;
@@ -432,7 +458,7 @@ export function analyzeKataPoolStandings(
     let tieBreakReason: string | null = null;
 
     if (prevM) {
-      const cmpPrev = compareKataPoolMetrics(prevM, m);
+      const cmpPrev = compareKataPoolMetrics(prevM, m, allowR2);
       if (cmpPrev.exactTie) {
         isUnresolvedTie = true;
         rank = byAthleteId[prev!.athleteId].rank;
@@ -443,7 +469,7 @@ export function analyzeKataPoolStandings(
     }
 
     if (nextM) {
-      const cmpNext = compareKataPoolMetrics(m, nextM);
+      const cmpNext = compareKataPoolMetrics(m, nextM, allowR2);
       if (cmpNext.exactTie) {
         isUnresolvedTie = true;
         needsRound2 = true;

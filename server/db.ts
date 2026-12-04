@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from './sqliteAdapter.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,25 +25,38 @@ import type {
   TournamentState,
 } from '../src/types.ts';
 import {
+  analyzeKataPoolStandings,
   assignKataDivision,
   assignKumiteDivision,
   buildDojoSeparatedRound1,
   buildRandomRound1,
   calcKataTotal,
-  rankKataPoolEntries,
   resolveKataOutcome,
   WKF_STANDARD_DIVISIONS,
 } from '../src/utils/tournament.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.KAAI_DATA_DIR
+  ? path.resolve(process.env.KAAI_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
 const DB_PATH = path.join(DATA_DIR, 'tournament.db');
-const db = new Database(DB_PATH);
+const db = openSqliteDatabase(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+
+export function getServerStats(): { athletes: number; brackets: number; divisions: number } {
+  const a = db.prepare('SELECT COUNT(*) as cnt FROM athletes').get() as { cnt: number };
+  const br = db.prepare('SELECT COUNT(*) as cnt FROM brackets').get() as { cnt: number };
+  const d = db.prepare('SELECT COUNT(*) as cnt FROM divisions').get() as { cnt: number };
+  return {
+    athletes: Number(a?.cnt ?? 0),
+    brackets: Number(br?.cnt ?? 0),
+    divisions: Number(d?.cnt ?? 0),
+  };
+}
 
 function uid(): string {
   return '_' + crypto.randomBytes(6).toString('hex');
@@ -2044,8 +2057,12 @@ export function saveKataPoolEntry(
     updatedAt: new Date().toISOString(),
   };
 
-  const ranked = rankKataPoolEntries(Object.values(currentMap));
-  const topOne = ranked[0] ?? null;
+  const analysis = analyzeKataPoolStandings(Object.values(currentMap));
+  const candidateTop = analysis.rankedEntries[0] ?? null;
+  const topOne =
+    candidateTop && !analysis.byAthleteId[candidateTop.athleteId]?.isUnresolvedTie
+      ? candidateTop
+      : null;
 
   db.prepare(
     `UPDATE brackets
@@ -2085,8 +2102,12 @@ export function deleteKataPoolEntry(
   }
 
   delete currentMap[athleteId];
-  const ranked = rankKataPoolEntries(Object.values(currentMap));
-  const topOne = ranked[0] ?? null;
+  const analysis = analyzeKataPoolStandings(Object.values(currentMap));
+  const candidateTop = analysis.rankedEntries[0] ?? null;
+  const topOne =
+    candidateTop && !analysis.byAthleteId[candidateTop.athleteId]?.isUnresolvedTie
+      ? candidateTop
+      : null;
 
   db.prepare(
     `UPDATE brackets
@@ -2131,11 +2152,12 @@ export function setBracketKataMode(
         currentMap = {};
       }
     }
-    const ranked = rankKataPoolEntries(Object.values(currentMap));
-    if (ranked[0]) {
-      championId = ranked[0].athleteId;
-      championName = ranked[0].name;
-      championDojo = ranked[0].dojo;
+    const analysis = analyzeKataPoolStandings(Object.values(currentMap));
+    const candidateTop = analysis.rankedEntries[0] ?? null;
+    if (candidateTop && !analysis.byAthleteId[candidateTop.athleteId]?.isUnresolvedTie) {
+      championId = candidateTop.athleteId;
+      championName = candidateTop.name;
+      championDojo = candidateTop.dojo;
     }
   } else {
     const maxRoundRow = db

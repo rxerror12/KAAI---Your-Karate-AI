@@ -10,6 +10,7 @@ import type {
   TournamentState,
 } from '../types';
 import type { LiveArenaSnapshot } from './arenaSync';
+import { hasActiveBackendServer, resolveApiUrl, resolveWsUrl } from './serverEndpoint';
 
 export interface JudgeStateResponse {
   config: JudgeRuntimeConfig;
@@ -64,26 +65,22 @@ export type JudgeWsMessage =
       arenaSnapshot: LiveArenaSnapshot | null;
     };
 
-function isStandaloneFile(): boolean {
-  return typeof window !== 'undefined' && window.location.protocol === 'file:';
-}
-
 export function getJudgeWebSocketUrl(): string | null {
-  if (typeof window === 'undefined' || isStandaloneFile()) return null;
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws/judge`;
+  return resolveWsUrl('/ws/judge');
 }
 
 export async function fetchJudgeState(options?: {
   tatami?: string;
   boutId?: string;
 }): Promise<JudgeStateResponse | null> {
-  if (typeof window === 'undefined' || isStandaloneFile()) return null;
+  if (typeof window === 'undefined' || !hasActiveBackendServer()) return null;
   const params = new URLSearchParams();
   if (options?.tatami) params.set('tatami', options.tatami);
   if (options?.boutId) params.set('boutId', options.boutId);
   const qs = params.toString();
-  const res = await fetch(`/api/judge/state${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+  const res = await fetch(resolveApiUrl(`/api/judge/state${qs ? `?${qs}` : ''}`), {
+    cache: 'no-store',
+  });
   if (!res.ok) throw new Error('Failed to load judge keypad state.');
   return (await res.json()) as JudgeStateResponse;
 }
@@ -91,8 +88,8 @@ export async function fetchJudgeState(options?: {
 export async function updateServerJudgeSettings(
   patch: Partial<JudgeRuntimeConfig>,
 ): Promise<JudgeRuntimeConfig | null> {
-  if (typeof window === 'undefined' || isStandaloneFile()) return null;
-  const res = await fetch('/api/judge/settings', {
+  if (typeof window === 'undefined' || !hasActiveBackendServer()) return null;
+  const res = await fetch(resolveApiUrl('/api/judge/settings'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -115,7 +112,7 @@ export async function sendJudgeTap(payload: {
   consensus: JudgeConsensusEvent | null;
   config: JudgeRuntimeConfig;
 }> {
-  const res = await fetch('/api/judge/tap', {
+  const res = await fetch(resolveApiUrl('/api/judge/tap'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -147,7 +144,7 @@ export async function sendJudgeHantei(payload: {
   judgeSlot: JudgeSlot;
   side: BoutSide | null;
 }): Promise<JudgeHanteiVote[]> {
-  const res = await fetch('/api/judge/hantei', {
+  const res = await fetch(resolveApiUrl('/api/judge/hantei'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -171,7 +168,7 @@ export async function sendJudgeKata(payload: {
   score?: number | null;
   flagSide?: BoutSide | null;
 }): Promise<JudgeKataInput[]> {
-  const res = await fetch('/api/judge/kata', {
+  const res = await fetch(resolveApiUrl('/api/judge/kata'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -191,12 +188,14 @@ export async function clearServerJudgeBoutInputs(options?: {
   boutId?: string;
   tatami?: string;
 }): Promise<void> {
-  if (typeof window === 'undefined' || isStandaloneFile()) return;
+  if (typeof window === 'undefined' || !hasActiveBackendServer()) return;
   const params = new URLSearchParams();
   if (options?.boutId) params.set('boutId', options.boutId);
   if (options?.tatami) params.set('tatami', options.tatami);
   const qs = params.toString();
-  await fetch(`/api/judge/bout${qs ? `?${qs}` : ''}`, { method: 'DELETE' }).catch(() => {});
+  await fetch(resolveApiUrl(`/api/judge/bout${qs ? `?${qs}` : ''}`), {
+    method: 'DELETE',
+  }).catch(() => {});
 }
 
 export function subscribeJudgeChannel(handlers: {

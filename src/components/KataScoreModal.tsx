@@ -6,6 +6,7 @@ import {
   openArenaSpectatorWindow,
   publishLiveArena,
 } from '../utils/arenaSync';
+import { playTimeUpBuzzer, warmUpAudioContext } from '../utils/audio';
 import { fetchJudgeState, subscribeJudgeChannel } from '../utils/judgeSync';
 import { resolveKataOutcome } from '../utils/tournament';
 import { ArenaDisplayModal } from './ArenaDisplayModal';
@@ -397,6 +398,7 @@ export function KataScoreModal({
 
   async function handleKikenWithdrawal(withdrawingSide: BoutSide) {
     if (!bout || !onDeclareKiken || saving) return;
+    warmUpAudioContext();
     const winnerSide: BoutSide = withdrawingSide === 'aka' ? 'ao' : 'aka';
     setSaving(true);
     setError(null);
@@ -406,6 +408,7 @@ export function KataScoreModal({
         winnerSide,
         `Kiken (${withdrawingSide.toUpperCase()} Withdrawal)`,
       );
+      playTimeUpBuzzer();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record Kiken result.');
@@ -415,7 +418,8 @@ export function KataScoreModal({
   }
 
   async function handleSave(hanteiWinner?: BoutSide) {
-    if (!bout) return;
+    if (!bout || saving) return;
+    warmUpAudioContext();
 
     if (judgingSystem === 'flags') {
       if (!allFlagsCast) {
@@ -447,6 +451,7 @@ export function KataScoreModal({
           flagScores: { aka: akaFlags, ao: aoFlags },
           winReason: `Kata Flags ${akaFlags} - ${aoFlags}`,
         });
+        playTimeUpBuzzer();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to save Kata flag outcome.');
       } finally {
@@ -477,6 +482,7 @@ export function KataScoreModal({
         hanteiWinner,
         judgingSystem: 'scoring',
       });
+      playTimeUpBuzzer();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save Kata scores.');
     } finally {
@@ -1021,6 +1027,8 @@ export function KataScoreModal({
                               e.preventDefault();
                               if (idx < 4) {
                                 aoInputRefs.current[idx + 1]?.focus();
+                              } else if (pointScoresReady && !resolution.requiresRound2) {
+                                void handleSave();
                               } else {
                                 saveBtnRef.current?.focus();
                               }
