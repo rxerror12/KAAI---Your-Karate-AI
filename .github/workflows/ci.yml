@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main, staging]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
+
+      - name: Run unit tests
+        run: npm run test:unit
+
+      - name: Run regression tests
+        run: npm run test:regression
+
+      - name: Run AI safety & eval tests
+        run: npm run test:evals
+
+      - name: Run smoke tests
+        run: npm run test:smoke
+
+      - name: Verify SQLite backup & restore
+        run: npm run db:verify-restore
+
+      - name: Production build
+        run: npm run build
+
+      - name: Dependency audit (report critical/high)
+        run: npm audit --omit=dev --audit-level=critical || true

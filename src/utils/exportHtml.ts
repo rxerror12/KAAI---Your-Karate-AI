@@ -1,5 +1,4 @@
 import type { TournamentState } from '../types';
-import { hasActiveBackendServer, resolveApiUrl } from './serverEndpoint';
 
 function escapeJsonForInlineScript(value: unknown): string {
   return JSON.stringify(value)
@@ -58,29 +57,6 @@ export async function downloadStandaloneAppHtml(state: TournamentState): Promise
   const mm = String(now.getMinutes()).padStart(2, '0');
   const filename = `kaai-karate-tournament-${dateStamp}-${hh}${mm}.html`;
 
-  if (!hasActiveBackendServer()) {
-    const html = exportFromCurrentStandaloneDocument(state);
-    triggerHtmlDownload(html, filename);
-    return;
-  }
-
-  const res = await fetch(resolveApiUrl('/api/export-html'), {
-    method: 'POST',
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ state }),
-  });
-
-  if (!res.ok) {
-    const errData = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errData.error || `Failed to export standalone HTML (${res.status}).`);
-  }
-
-  const html = await res.text();
-  if (!html.includes('kaai-embedded-state')) {
-    throw new Error(
-      'Received an invalid HTML export from the server. Refresh the page and try again.',
-    );
-  }
+  const html = exportFromCurrentStandaloneDocument(state);
   triggerHtmlDownload(html, filename);
 }

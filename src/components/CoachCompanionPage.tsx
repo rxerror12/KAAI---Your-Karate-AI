@@ -8,7 +8,6 @@ import {
   MessageSquare,
   Send,
   ShieldAlert,
-  Swords,
   Video,
   Wifi,
   WifiOff,
@@ -30,6 +29,7 @@ import {
   subscribeCoachChannel,
 } from '../utils/coachSync';
 import { getActiveMatNames, loadTatamiConfig } from '../utils/tatamiConfig';
+import { KaaiEmblem } from './KaaiLogo';
 
 const COACH_PROFILE_KEY = 'kaai_coach_profile_v1';
 
@@ -350,29 +350,27 @@ export function CoachCompanionPage() {
   const clockSecs = String(remainingSec % 60).padStart(2, '0');
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col font-sans">
+    <div className="min-h-screen bg-[#F7F4ED] dark:bg-[#000000] text-[#27251F] dark:text-[#F5F2EB] flex flex-col font-sans">
       {/* HEADER */}
-      <header className="sticky top-0 z-40 bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-800 px-4 py-3">
+      <header className="sticky top-0 z-40 bg-[#FFFDF9]/95 dark:bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#E8E2D8] dark:border-[#22201D] px-4 py-3">
         <div className="flex items-center justify-between gap-3 max-w-xl mx-auto">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center shrink-0">
-              <Swords className="w-4 h-4 text-emerald-400" />
-            </div>
+            <KaaiEmblem className="w-8 h-8 rounded-[8px]" />
             <div className="min-w-0">
-              <div className="text-[10px] font-extrabold tracking-widest uppercase text-emerald-400">
+              <div className="text-[10px] font-extrabold tracking-widest uppercase text-[#8A692B] dark:text-[#DFBE76]">
                 Coach Ringside Remote
               </div>
-              <h1 className="text-sm font-extrabold text-white truncate">
+              <h1 className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate">
                 {selectedMat} · Mat Table Link
               </h1>
             </div>
           </div>
 
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
               wsConnected
-                ? 'bg-emerald-950/70 border-emerald-600/60 text-emerald-300'
-                : 'bg-slate-900 border-slate-700 text-slate-400'
+                ? 'bg-[#EBF5F0] dark:bg-[#0E2118] border-[#32835C]/35 text-[#296D4C] dark:text-[#5AD197]'
+                : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298]'
             }`}
           >
             {wsConnected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
@@ -383,21 +381,21 @@ export function CoachCompanionPage() {
 
       <main className="flex-1 p-4 space-y-4 max-w-xl mx-auto w-full">
         {/* MAT & CORNER SETUP CARD */}
-        <section className="rounded-2xl bg-[#0F172A] border border-slate-800 p-4 space-y-3">
+        <section className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label
                 htmlFor="coach-mat-select"
-                className="text-[11px] font-bold text-slate-400 flex items-center gap-1 mb-1"
+                className="text-[11px] font-bold text-[#716D65] dark:text-[#A8A298] flex items-center gap-1 mb-1"
               >
-                <MapPin className="w-3 h-3 text-emerald-400" />
+                <MapPin className="w-3 h-3 text-[#8A692B] dark:text-[#DFBE76]" />
                 Tatami Mat
               </label>
               <select
                 id="coach-mat-select"
                 value={selectedMat}
                 onChange={(e) => setSelectedMat(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-bold bg-slate-950 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 text-xs font-bold bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               >
                 {mats.map((m) => (
                   <option key={m} value={m}>
@@ -408,15 +406,15 @@ export function CoachCompanionPage() {
             </div>
 
             <div>
-              <div className="text-[11px] font-bold text-slate-400 mb-1">Your Corner</div>
+              <div className="text-[11px] font-bold text-[#716D65] dark:text-[#A8A298] mb-1">Your Corner</div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setSelectedSide('aka')}
-                  className={`py-2 rounded-lg text-xs font-extrabold border transition-all ${
+                  className={`py-2 rounded-[10px] text-xs font-extrabold border transition-all ${
                     selectedSide === 'aka'
-                      ? 'bg-red-600 text-white border-red-400 shadow-lg shadow-red-900/40'
-                      : 'bg-red-950/40 text-red-300 border-red-900/50'
+                      ? 'bg-[#C83E35] text-white border-[#B2332B] shadow-sm'
+                      : 'bg-[#FCEEEC] dark:bg-[#241010] text-[#C83E35] dark:text-[#F26B61] border-[#C83E35]/30 hover:bg-[#F9DDD9] dark:hover:bg-[#331616]'
                   }`}
                 >
                   AKA Red
@@ -424,10 +422,10 @@ export function CoachCompanionPage() {
                 <button
                   type="button"
                   onClick={() => setSelectedSide('ao')}
-                  className={`py-2 rounded-lg text-xs font-extrabold border transition-all ${
+                  className={`py-2 rounded-[10px] text-xs font-extrabold border transition-all ${
                     selectedSide === 'ao'
-                      ? 'bg-blue-600 text-white border-blue-400 shadow-lg shadow-blue-900/40'
-                      : 'bg-blue-950/40 text-blue-300 border-blue-900/50'
+                      ? 'bg-[#2861CE] text-white border-[#2050AE] shadow-sm'
+                      : 'bg-[#EDF3FC] dark:bg-[#0E1A2E] text-[#2861CE] dark:text-[#6CA2FF] border-[#2861CE]/30 hover:bg-[#DCE7F9] dark:hover:bg-[#152542]'
                   }`}
                 >
                   AO Blue
@@ -442,27 +440,27 @@ export function CoachCompanionPage() {
               value={coachName}
               onChange={(e) => setCoachName(e.target.value)}
               placeholder="Coach Name (optional)"
-              className="px-3 py-2 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+              className="px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
             />
             <input
               type="text"
               value={dojo}
               onChange={(e) => setDojo(e.target.value)}
               placeholder="Dojo / Club (optional)"
-              className="px-3 py-2 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+              className="px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
             />
           </div>
         </section>
 
         {/* LIVE BOUT SCOREBOARD MINI-HUD */}
-        <section className="rounded-2xl bg-[#0F172A] border border-slate-800 p-4 space-y-3">
+        <section className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
           {liveBoutContext ? (
             <>
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-mono-tabular font-bold text-slate-300">
+                <span className="font-mono-tabular font-bold text-[#27251F] dark:text-[#F5F2EB]">
                   Bout #{liveBoutContext.bout.number} · {liveBoutContext.roundLabel}
                 </span>
-                <span className="text-[11px] font-semibold text-slate-400 truncate">
+                <span className="text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] truncate">
                   {liveBoutContext.divisionName}
                 </span>
               </div>
@@ -472,39 +470,39 @@ export function CoachCompanionPage() {
                 <div
                   className={`rounded-xl p-2.5 text-center border ${
                     selectedSide === 'aka'
-                      ? 'bg-red-950/80 border-red-500 ring-1 ring-red-400/50'
-                      : 'bg-red-950/40 border-red-900/60'
+                      ? 'bg-[#FCEEEC]/70 dark:bg-[#2A1412] border-[#C83E35] ring-1 ring-[#C83E35]/30'
+                      : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#E8E2D8] dark:border-[#22201D]'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-[10px] font-bold text-red-300">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-[#C83E35] dark:text-[#F26B61]">
                     <span>AKA</span>
                     {liveBoutContext.kumite?.akaSenshu && (
-                      <span className="px-1.5 rounded bg-amber-400 text-slate-950 font-black">
+                      <span className="px-1.5 rounded bg-[#B9954D] text-white font-black">
                         S
                       </span>
                     )}
                   </div>
-                  <div className="text-xs font-extrabold text-white truncate mt-1">
+                  <div className="text-xs font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate mt-1">
                     {liveBoutContext.bout.aka?.name ?? 'TBD'}
                   </div>
-                  <div className="text-3xl font-black font-mono-tabular text-white mt-1">
+                  <div className="text-3xl font-black font-mono-tabular text-[#C83E35] dark:text-[#F26B61] mt-1">
                     {liveBoutContext.kumite?.akaScore ?? liveBoutContext.bout.akaScore}
                   </div>
                 </div>
 
                 {/* CLOCK */}
                 <div className="text-center space-y-1">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                  <div className="text-[10px] uppercase tracking-wider text-[#716D65] dark:text-[#A8A298] font-bold">
                     Clock
                   </div>
-                  <div className="text-2xl font-black font-mono-tabular text-white">
+                  <div className="text-2xl font-black font-mono-tabular text-[#27251F] dark:text-[#F5F2EB]">
                     {clockMins}:{clockSecs}
                   </div>
                   <div
-                    className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${
                       vrCardAvailable
-                        ? 'bg-emerald-950/70 border-emerald-600/70 text-emerald-300'
-                        : 'bg-slate-900 border-slate-700 text-slate-500 line-through'
+                        ? 'bg-[#EBF5F0] dark:bg-[#0E2118] border-[#32835C]/35 text-[#296D4C] dark:text-[#5AD197]'
+                        : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] border-[#D8D0C2] dark:border-[#302D28] text-[#A09A90] dark:text-[#787268] line-through'
                     }`}
                   >
                     {vrCardAvailable ? 'VR Card Ready' : 'VR Card Used'}
@@ -515,29 +513,29 @@ export function CoachCompanionPage() {
                 <div
                   className={`rounded-xl p-2.5 text-center border ${
                     selectedSide === 'ao'
-                      ? 'bg-blue-950/80 border-blue-500 ring-1 ring-blue-400/50'
-                      : 'bg-blue-950/40 border-blue-900/60'
+                      ? 'bg-[#EDF3FC]/70 dark:bg-[#101C30] border-[#2861CE] ring-1 ring-[#2861CE]/30'
+                      : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#E8E2D8] dark:border-[#22201D]'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-[10px] font-bold text-blue-300">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-[#2861CE] dark:text-[#6CA2FF]">
                     <span>AO</span>
                     {liveBoutContext.kumite?.aoSenshu && (
-                      <span className="px-1.5 rounded bg-amber-400 text-slate-950 font-black">
+                      <span className="px-1.5 rounded bg-[#B9954D] text-white font-black">
                         S
                       </span>
                     )}
                   </div>
-                  <div className="text-xs font-extrabold text-white truncate mt-1">
+                  <div className="text-xs font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate mt-1">
                     {liveBoutContext.bout.ao?.name ?? 'TBD'}
                   </div>
-                  <div className="text-3xl font-black font-mono-tabular text-white mt-1">
+                  <div className="text-3xl font-black font-mono-tabular text-[#2861CE] dark:text-[#6CA2FF] mt-1">
                     {liveBoutContext.kumite?.aoScore ?? liveBoutContext.bout.aoScore}
                   </div>
                 </div>
               </div>
             </>
           ) : (
-            <div className="py-4 text-center text-xs text-slate-400">
+            <div className="py-4 text-center text-xs text-[#716D65] dark:text-[#A8A298]">
               No active bout queued on {selectedMat}. You can still send a note to the table below.
             </div>
           )}
@@ -547,8 +545,8 @@ export function CoachCompanionPage() {
           <div
             className={`rounded-xl px-4 py-2.5 text-xs font-bold border flex items-center gap-2 ${
               feedback.kind === 'ok'
-                ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200'
-                : 'bg-rose-950/70 border-rose-500/70 text-rose-200'
+                ? 'bg-[#EBF5F0] dark:bg-[#0E2118] border-[#32835C]/40 text-[#296D4C] dark:text-[#5AD197]'
+                : 'bg-[#FCEEEC] dark:bg-[#241010] border-[#C83E35]/40 text-[#C83E35] dark:text-[#F26B61]'
             }`}
           >
             {feedback.kind === 'ok' ? (
@@ -568,10 +566,10 @@ export function CoachCompanionPage() {
               submittingType !== null || !vrCardAvailable || pendingVrForSide
             }
             onClick={() => void handleSend('vr', `${selectedSide.toUpperCase()} Video Review Challenge`)}
-            className="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-extrabold text-sm shadow-xl flex items-center justify-between gap-3 transition-all"
+            className="w-full py-4 px-5 rounded-2xl bg-[#32835C] hover:bg-[#296D4C] disabled:opacity-45 disabled:cursor-not-allowed text-white font-extrabold text-sm shadow-sm flex items-center justify-between gap-3 transition-all"
           >
             <div className="flex items-center gap-3 text-left">
-              <div className="p-2.5 rounded-xl bg-black/25">
+              <div className="p-2.5 rounded-xl bg-white/15">
                 <Video className="w-5 h-5" />
               </div>
               <div>
@@ -582,7 +580,7 @@ export function CoachCompanionPage() {
                       ? 'VR Card Already Forfeited'
                       : `Request Video Review (${selectedSide.toUpperCase()})`}
                 </div>
-                <div className="text-[11px] font-medium text-emerald-100/85">
+                <div className="text-[11px] font-medium text-white/85">
                   Ringside table chime + instant slow-mo review alert
                 </div>
               </div>
@@ -597,13 +595,13 @@ export function CoachCompanionPage() {
               onClick={() =>
                 void handleSend('medical', `${selectedSide.toUpperCase()} requests 3:00 Medical Timeout`)
               }
-              className="p-3.5 rounded-2xl bg-amber-950/60 hover:bg-amber-900/60 border border-amber-500/60 text-left space-y-1 transition-colors disabled:opacity-50"
+              className="p-3.5 rounded-2xl bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#C28A35]/45 text-left space-y-1 transition-colors disabled:opacity-50"
             >
-              <div className="flex items-center gap-2 text-amber-300 font-extrabold text-xs">
+              <div className="flex items-center gap-2 text-[#9C6C22] dark:text-[#EAB354] font-extrabold text-xs">
                 <HeartPulse className="w-4 h-4" />
                 3:00 Medical
               </div>
-              <div className="text-[11px] text-amber-100/75">
+              <div className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                 Pause bout &amp; start injury clock
               </div>
             </button>
@@ -620,8 +618,8 @@ export function CoachCompanionPage() {
               }}
               className={`p-3.5 rounded-2xl border text-left space-y-1 transition-colors disabled:opacity-50 ${
                 kikenArmed
-                  ? 'bg-rose-600 border-rose-300 text-white animate-pulse'
-                  : 'bg-rose-950/60 hover:bg-rose-900/60 border-rose-600/60 text-rose-200'
+                  ? 'bg-[#C83E35] border-[#B2332B] text-white'
+                  : 'bg-[#FCEEEC] dark:bg-[#241010] hover:bg-[#F9DDD9] dark:hover:bg-[#331616] border-[#C83E35]/35 text-[#C83E35] dark:text-[#F26B61]'
               }`}
             >
               <div className="flex items-center gap-2 font-extrabold text-xs">
@@ -637,9 +635,9 @@ export function CoachCompanionPage() {
           </div>
 
           {/* QUICK NOTE TO MAT TABLE */}
-          <div className="rounded-2xl bg-[#0F172A] border border-slate-800 p-3.5 space-y-2.5">
-            <div className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-              <MessageSquare className="w-3.5 h-3.5 text-blue-400" />
+          <div className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-3.5 space-y-2.5 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+            <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+              <MessageSquare className="w-3.5 h-3.5 text-[#4776AD] dark:text-[#75ACE8]" />
               Quick Message to Mat Table
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -649,7 +647,7 @@ export function CoachCompanionPage() {
                   type="button"
                   disabled={submittingType !== null}
                   onClick={() => void handleSend('note', preset)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 transition-colors"
+                  className="px-2.5 py-1 rounded-lg bg-[#F7F4ED] dark:bg-[#000000] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#D8D0C2] dark:border-[#302D28] text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] transition-colors"
                 >
                   {preset}
                 </button>
@@ -668,12 +666,12 @@ export function CoachCompanionPage() {
                 value={customNote}
                 onChange={(e) => setCustomNote(e.target.value)}
                 placeholder="Type short note for table official..."
-                className="flex-1 px-3 py-2 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                className="flex-1 px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
               />
               <button
                 type="submit"
                 disabled={!customNote.trim() || submittingType !== null}
-                className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-bold text-white"
+                className="px-3 py-2 rounded-[10px] bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] hover:bg-[#3A372F] dark:hover:bg-[#C9A45A] disabled:opacity-40 text-xs font-bold text-white transition-colors"
               >
                 Send
               </button>
@@ -683,8 +681,8 @@ export function CoachCompanionPage() {
 
         {/* LIVE TABLE FEEDBACK LOG */}
         {myMatRequests.length > 0 && (
-          <section className="rounded-2xl bg-[#0F172A] border border-slate-800 p-4 space-y-2.5">
-            <div className="text-xs font-bold text-slate-300">
+          <section className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-2.5 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+            <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB]">
               {selectedMat} Table Status Feed
             </div>
             <div className="space-y-2">
@@ -693,10 +691,10 @@ export function CoachCompanionPage() {
                   key={req.id}
                   className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
                     req.status === 'pending'
-                      ? 'bg-amber-950/40 border-amber-500/50 text-amber-100'
+                      ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/45 text-[#27251F] dark:text-[#F5F2EB]'
                       : req.status === 'accepted'
-                        ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-100'
-                        : 'bg-slate-900/70 border-slate-800 text-slate-300'
+                        ? 'bg-[#EBF5F0] dark:bg-[#0E2118] border-[#32835C]/35 text-[#296D4C] dark:text-[#5AD197]'
+                        : 'bg-[#F7F4ED] dark:bg-[#000000] border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298]'
                   }`}
                 >
                   <div className="min-w-0">
@@ -708,10 +706,10 @@ export function CoachCompanionPage() {
                       {req.resolutionNote || req.note || req.coachName}
                     </div>
                   </div>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/30 font-mono-tabular text-[10px] font-extrabold uppercase shrink-0">
-                    {req.status === 'pending' && <Clock className="w-3 h-3" />}
-                    {req.status === 'accepted' && <CheckCircle2 className="w-3 h-3 text-emerald-400" />}
-                    {req.status === 'rejected' && <XCircle className="w-3 h-3 text-rose-400" />}
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular text-[10px] font-extrabold uppercase shrink-0">
+                    {req.status === 'pending' && <Clock className="w-3 h-3 text-[#9C6C22] dark:text-[#EAB354]" />}
+                    {req.status === 'accepted' && <CheckCircle2 className="w-3 h-3 text-[#32835C] dark:text-[#4BC489]" />}
+                    {req.status === 'rejected' && <XCircle className="w-3 h-3 text-[#C83E35] dark:text-[#F26B61]" />}
                     {req.status}
                   </span>
                 </div>
@@ -722,21 +720,21 @@ export function CoachCompanionPage() {
 
         {/* NEXT BOUTS ON THIS MAT */}
         {matUpcoming.length > 0 && (
-          <section className="rounded-2xl bg-[#0F172A] border border-slate-800 p-4 space-y-2">
-            <div className="text-xs font-bold text-slate-300">
+          <section className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-2 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+            <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB]">
               Upcoming on {selectedMat}
             </div>
             <div className="space-y-1.5">
               {matUpcoming.slice(0, 4).map(({ bout, bracket }) => (
                 <div
                   key={bout.id}
-                  className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                  className="p-2.5 rounded-xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] flex items-center justify-between gap-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="font-bold text-white truncate">
+                    <div className="font-bold text-[#27251F] dark:text-[#F5F2EB] truncate">
                       Bout #{bout.number}: {bout.aka?.name} vs {bout.ao?.name}
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
+                    <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">
                       {bracket.divisionName}
                     </div>
                   </div>

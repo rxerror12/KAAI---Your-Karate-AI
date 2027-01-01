@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOperator() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/operators/$(request.auth.uid))
+        && get(/databases/$(database)/documents/operators/$(request.auth.uid)).data.active == true;
+    }
+
+    function isSuperAdmin() {
+      return isOperator()
+        && get(/databases/$(database)/documents/operators/$(request.auth.uid)).data.role == 'super_admin';
+    }
+
+    function isVerifiedMainOperator() {
+      return isSignedIn()
+        && request.auth.token.email == 'kaai.karate@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidOperatorRecord(data) {
+      return data.keys().hasAll(['role', 'active'])
+        && data.keys().hasOnly(['role', 'active', 'email', 'displayName', 'updatedAt'])
+        && (data.role == 'super_admin' || data.role == 'moderator' || data.role == 'dev')
+        && data.active is bool
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'timestamp'])
+        && data.keys().hasOnly([
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'action',
+          'targetUid',
+          'targetTournamentId',
+          'detail',
+          'timestamp'
+        ])
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.timestamp is number
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 254))
+        && (!('actorRole' in data) || (data.actorRole == 'super_admin' || data.actorRole == 'moderator' || data.actorRole == 'dev'))
+        && (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128))
+        && (!('targetTournamentId' in data) || (data.targetTournamentId is string && data.targetTournamentId.size() <= 128))
+        && (!('detail' in data) || (data.detail is string && data.detail.size() <= 300));
+    }
+
+    match /operators/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isOperator());
+      allow list: if isOperator();
+      allow create: if isValidId(uid)
+        && isValidOperatorRecord(request.resource.data)
+        && (isSuperAdmin()
+            || (isVerifiedMainOperator()
+                && request.auth.uid == uid
+                && request.resource.data.role == 'super_admin'
+                && request.resource.data.active == true));
+      allow update: if isSuperAdmin() && isValidId(uid) && isValidOperatorRecord(request.resource.data);
+      allow delete: if isSuperAdmin() && isValidId(uid) && request.auth.uid != uid;
+    }
+
+    match /operatorAuditLogs/{logId} {
+      allow read: if isOperator();
+      allow create: if isOperator() && isValidId(logId) && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isOperator());
+      allow list: if isOperator();
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && ((request.auth.uid == uid
+              && !('suspended' in request.resource.data)
+              && !('operatorNote' in request.resource.data))
+            || isOperator());
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && (isOperator()
+            || (request.auth.uid == uid
+                && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['suspended', 'operatorNote'])));
+      allow delete: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isOperator());
+
+      match /tournaments/{tournamentId} {
+        allow read: if true;
+        allow write: if isSignedIn() && (request.auth.uid == uid || isOperator());
+
+        match /activeMatSessions/{matDoc} {
+          allow read: if true;
+          allow write: if isSignedIn()
+            && (isOperator()
+                || (request.auth.uid == uid
+                    && get(/databases/$(database)/documents/users/$(uid)/tournaments/$(tournamentId)).data.isFrozen != true));
+        }
+
+        match /judgeScores/{scoreId} {
+          allow read: if true;
+          allow write: if isOperator()
+            || get(/databases/$(database)/documents/users/$(uid)/tournaments/$(tournamentId)).data.isFrozen != true;
+        }
+
+        match /{subcollection}/{docId} {
+          allow read: if true;
+          allow write: if isSignedIn()
+            && (isOperator()
+                || (request.auth.uid == uid
+                    && get(/databases/$(database)/documents/users/$(uid)/tournaments/$(tournamentId)).data.isFrozen != true));
+        }
+      }
+    }
+  }
+}

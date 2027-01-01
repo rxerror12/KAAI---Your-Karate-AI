@@ -36,7 +36,7 @@ export interface BoutPrintOptions {
 interface BoutSheetsModalProps {
   open: boolean;
   brackets: Bracket[];
-  activeFilter: 'all' | 'kata' | 'kumite';
+  activeFilter: 'all' | 'kata' | 'kumite' | 'teams';
   onClose: () => void;
   onTriggerPrint: (options: BoutPrintOptions) => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -70,20 +70,20 @@ export function CategoryFlowchartCard({
   const rounds = bracket.rounds;
 
   return (
-    <article className="category-flowchart-card rounded-xl border-2 border-slate-700 bg-slate-900/95 text-slate-100 p-5 shadow-lg print:border-slate-800 print:bg-white print:text-slate-900 print:shadow-none mb-6">
+    <article className="category-flowchart-card rounded-2xl border border-[#D8D0C2] dark:border-[#302D28] bg-[#FFFDF9] dark:bg-[#111111] text-[#27251F] dark:text-[#F5F2EB] p-5 shadow-[0_1px_3px_rgba(39,37,31,0.04)] print:border-slate-800 print:bg-white print:text-slate-900 print:shadow-none mb-6">
       {/* HEADER */}
-      <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-700/80 print:border-slate-800">
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#EEE9E0] dark:border-[#1B1A17] print:border-slate-800">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-950/80 border border-blue-700/70 text-blue-300 text-[11px] font-extrabold uppercase tracking-wide print:border-slate-800 print:bg-slate-100 print:text-slate-800">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDF3FC] dark:bg-[#0E1A2E] border border-[#2861CE]/30 text-[#2861CE] dark:text-[#6CA2FF] text-[11px] font-extrabold uppercase tracking-wide print:border-slate-800 print:bg-slate-100 print:text-slate-800">
               <GitBranch className="w-3 h-3" />
               Tournament Flowchart
             </span>
             <span
               className={`px-2 py-0.5 rounded text-[11px] font-bold uppercase ${
                 isKata
-                  ? 'bg-amber-950/70 border border-amber-700/70 text-amber-300 print:border-slate-800 print:bg-slate-100 print:text-slate-800'
-                  : 'bg-emerald-950/70 border border-emerald-700/70 text-emerald-300 print:border-slate-800 print:bg-slate-100 print:text-slate-800'
+                  ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/40 text-[#8A692B] dark:text-[#DFBE76] print:border-slate-800 print:bg-slate-100 print:text-slate-800'
+                  : 'bg-[#EBF5F0] dark:bg-[#0E2118] border border-[#32835C]/40 text-[#296D4C] dark:text-[#5AD197] print:border-slate-800 print:bg-slate-100 print:text-slate-800'
               }`}
             >
               {isKata
@@ -93,26 +93,26 @@ export function CategoryFlowchartCard({
                 : 'Kumite'}
             </span>
             {tatamiLabel.trim() && (
-              <span className="text-xs text-slate-400 print:text-slate-600 font-semibold">
+              <span className="text-xs text-[#716D65] dark:text-[#A8A298] print:text-slate-600 font-semibold">
                 · {tatamiLabel.trim()}
               </span>
             )}
           </div>
-          <h3 className="text-lg font-extrabold text-white print:text-slate-950 mt-1">
+          <h3 className="text-lg font-extrabold text-[#27251F] dark:text-[#F5F2EB] print:text-slate-950 mt-1">
             {bracket.divisionName}
           </h3>
         </div>
 
         {bracket.champion && (
           <div className="text-right">
-            <div className="text-[11px] font-bold text-amber-400 print:text-slate-800 flex items-center justify-end gap-1">
-              <Trophy className="w-3.5 h-3.5 text-amber-400 print:text-slate-800" />
+            <div className="text-[11px] font-bold text-[#8A692B] dark:text-[#DFBE76] print:text-slate-800 flex items-center justify-end gap-1">
+              <Trophy className="w-3.5 h-3.5 text-[#8A692B] dark:text-[#DFBE76] print:text-slate-800" />
               Champion
             </div>
-            <div className="text-sm font-extrabold text-white print:text-slate-950">
+            <div className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB] print:text-slate-950">
               {bracket.champion.name}
             </div>
-            <div className="text-xs text-slate-400 print:text-slate-600">
+            <div className="text-xs text-[#716D65] dark:text-[#A8A298] print:text-slate-600">
               {bracket.champion.dojo}
             </div>
           </div>
@@ -128,7 +128,7 @@ export function CategoryFlowchartCard({
 
           return (
             <div key={rIdx} className="space-y-3 min-w-[200px]">
-              <div className="px-2.5 py-1 rounded-md bg-slate-800/80 border border-slate-700 text-center text-xs font-bold text-slate-300 uppercase tracking-wider print:bg-slate-100 print:border-slate-400 print:text-slate-800">
+              <div className="px-2.5 py-1 rounded-lg bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] text-center text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] uppercase tracking-wider print:bg-slate-100 print:border-slate-400 print:text-slate-800">
                 {roundTitle}
               </div>
 
@@ -146,8 +146,8 @@ export function CategoryFlowchartCard({
 
               {/* 3rd Place Match in the Final Round Column */}
               {thirdPlaceBout && (
-                <div className="mt-4 pt-3 border-t border-dashed border-amber-600/60 print:border-slate-400">
-                  <div className="mb-1.5 px-2 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-center text-[10px] font-extrabold text-amber-300 print:bg-slate-100 print:border-slate-400 print:text-slate-800 uppercase tracking-wider">
+                <div className="mt-4 pt-3 border-t border-dashed border-[#B9954D]/50 print:border-slate-400">
+                  <div className="mb-1.5 px-2 py-0.5 rounded bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/40 text-center text-[10px] font-extrabold text-[#8A692B] dark:text-[#DFBE76] print:bg-slate-100 print:border-slate-400 print:text-slate-800 uppercase tracking-wider">
                     🥉 Bronze Match (3rd/4th)
                   </div>
                   <FlowchartBoutNode
@@ -163,7 +163,7 @@ export function CategoryFlowchartCard({
         })}
       </div>
 
-      <div className="mt-4 pt-2.5 border-t border-slate-800 print:border-slate-300 flex flex-wrap items-center justify-between text-[11px] text-slate-400 print:text-slate-600">
+      <div className="mt-4 pt-2.5 border-t border-[#EEE9E0] dark:border-[#1B1A17] print:border-slate-300 flex flex-wrap items-center justify-between text-[11px] text-[#716D65] dark:text-[#A8A298] print:text-slate-600">
         <span>
           {isFlags
             ? 'WKF Flag Rules: Majority vote (3/5 or 2/3) decides winner without ties.'
@@ -207,19 +207,19 @@ function FlowchartBoutNode({
     <div
       className={`rounded-lg border p-2.5 text-xs transition-colors print:bg-white print:border-slate-400 ${
         isCompleted
-          ? 'bg-slate-950/90 border-slate-700'
-          : 'bg-slate-950/50 border-slate-800'
+          ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28]'
+          : 'bg-[#F7F4ED] dark:bg-[#000000] border-[#E8E2D8] dark:border-[#22201D]'
       }`}
     >
-      <div className="flex items-center justify-between text-[10px] text-slate-400 print:text-slate-600 font-mono-tabular mb-1.5">
-        <span className="font-bold text-slate-300 print:text-slate-800">Bout #{bout.number}</span>
+      <div className="flex items-center justify-between text-[10px] text-[#716D65] dark:text-[#A8A298] print:text-slate-600 font-mono-tabular mb-1.5">
+        <span className="font-bold text-[#27251F] dark:text-[#F5F2EB] print:text-slate-800">Bout #{bout.number}</span>
         {isCompleted && bout.winner ? (
-          <span className="font-extrabold text-emerald-400 print:text-emerald-700">
+          <span className="font-extrabold text-[#296D4C] dark:text-[#5AD197] print:text-emerald-700">
             Winner: {winnerSideLabel}
             {/kiken/i.test(bout.winReason || '') ? ' (KIKEN)' : ''}
           </span>
         ) : (
-          <span className="text-slate-500">Pending</span>
+          <span className="text-[#A09A90] dark:text-[#787268]">Pending</span>
         )}
       </div>
 
@@ -227,18 +227,18 @@ function FlowchartBoutNode({
       <div
         className={`flex items-center justify-between px-1.5 py-1 rounded mb-1 ${
           akaWon
-            ? 'bg-red-950/70 border border-red-800/80 font-bold text-red-200 print:bg-red-50 print:border-red-300 print:text-red-900'
-            : 'text-slate-300 print:text-slate-800'
+            ? 'bg-[#FCEEEC] dark:bg-[#241010] border border-[#C83E35]/40 font-bold text-[#C83E35] dark:text-[#F26B61] print:bg-red-50 print:border-red-300 print:text-red-900'
+            : 'text-[#27251F] dark:text-[#F5F2EB] print:text-slate-800'
         }`}
       >
         <div className="flex items-center gap-1.5 truncate">
-          <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
+          <span className="w-2 h-2 rounded-full bg-[#C83E35] shrink-0" />
           <span className="truncate">{bout.aka ? bout.aka.name : bout.isBye ? 'BYE' : 'TBD'}</span>
         </div>
         <div className="font-mono-tabular shrink-0 pl-1 font-bold">
           {isCompleted ? (
             isFlags ? (
-              <span className="text-red-400 print:text-red-700">
+              <span className="text-[#C83E35] dark:text-[#F26B61] print:text-red-700">
                 {bout.kataScores?.aka.totalScore ?? (akaWon ? flagJudgeCount : 0)} Flags
               </span>
             ) : isKata ? (
@@ -258,18 +258,18 @@ function FlowchartBoutNode({
       <div
         className={`flex items-center justify-between px-1.5 py-1 rounded ${
           aoWon
-            ? 'bg-blue-950/70 border border-blue-800/80 font-bold text-blue-200 print:bg-blue-50 print:border-blue-300 print:text-blue-900'
-            : 'text-slate-300 print:text-slate-800'
+            ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border border-[#2861CE]/40 font-bold text-[#2861CE] dark:text-[#6CA2FF] print:bg-blue-50 print:border-blue-300 print:text-blue-900'
+            : 'text-[#27251F] dark:text-[#F5F2EB] print:text-slate-800'
         }`}
       >
         <div className="flex items-center gap-1.5 truncate">
-          <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
+          <span className="w-2 h-2 rounded-full bg-[#2861CE] shrink-0" />
           <span className="truncate">{bout.ao ? bout.ao.name : bout.isBye ? 'BYE' : 'TBD'}</span>
         </div>
         <div className="font-mono-tabular shrink-0 pl-1 font-bold">
           {isCompleted ? (
             isFlags ? (
-              <span className="text-blue-400 print:text-blue-700">
+              <span className="text-[#2861CE] dark:text-[#6CA2FF] print:text-blue-700">
                 {bout.kataScores?.ao.totalScore ?? (aoWon ? flagJudgeCount : 0)} Flags
               </span>
             ) : isKata ? (
@@ -633,8 +633,12 @@ export function BoutSheetsModal({
   const targetBrackets = useMemo(() => {
     return brackets.filter((br) => {
       if (selectedCategoryId !== 'all' && br.id !== selectedCategoryId) return false;
-      if (selectedCategoryId === 'all' && activeFilter !== 'all' && br.discipline !== activeFilter) {
-        return false;
+      if (selectedCategoryId === 'all' && activeFilter !== 'all') {
+        if (activeFilter === 'teams') {
+          if (!br.isTeam && !/\bteam\b/i.test(br.divisionName)) return false;
+        } else if (br.discipline !== activeFilter) {
+          return false;
+        }
       }
       return true;
     });
@@ -712,28 +716,28 @@ export function BoutSheetsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 no-print"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-3 sm:p-4 no-print"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="bout-sheets-modal-title"
-        className="w-full max-w-5xl rounded-xl bg-[#111827] border border-slate-800 p-5 sm:p-6 shadow-2xl max-h-[94vh] flex flex-col"
+        className="w-full max-w-5xl rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-5 sm:p-6 shadow-[0_24px_60px_rgba(39,37,31,0.16)] max-h-[94vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* MODAL HEADER */}
-        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
+        <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 id="bout-sheets-modal-title" className="text-lg font-bold text-white">
+              <h2 id="bout-sheets-modal-title" className="text-lg font-bold text-[#27251F] dark:text-[#F5F2EB]">
                 Export &amp; Print Bout Sheets &amp; Flowcharts
               </h2>
-              <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-extrabold uppercase font-mono-tabular">
+              <span className="px-2 py-0.5 rounded bg-[#EBF5F0] dark:bg-[#0E2118] border border-[#32835C]/40 text-[#296D4C] dark:text-[#5AD197] text-[11px] font-extrabold uppercase font-mono-tabular">
                 Category-Wise Organized
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
               Generate category-organized tournament trees, WKF flag or point scorecards, and
               space-saving multi-sheet layouts for direct printing or A4 PDF.
             </p>
@@ -742,23 +746,23 @@ export function BoutSheetsModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1 text-slate-400 hover:text-white rounded"
+            className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] rounded-lg hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916]"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* SETTINGS CONTROLS GRID */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 py-3 border-b border-slate-800 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 py-3 border-b border-[#EEE9E0] dark:border-[#1B1A17] text-xs">
           {/* Category Filter */}
           <div className="sm:col-span-2">
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+            <label className="block text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] mb-1">
               Category / Division Filter
             </label>
             <select
               value={selectedCategoryId}
               onChange={(e) => setSelectedCategoryId(e.target.value)}
-              className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 text-xs"
+              className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D] text-xs"
             >
               <option value="all">
                 All Categories ({brackets.length} Total · Category-Wise)
@@ -773,7 +777,7 @@ export function BoutSheetsModal({
 
           {/* Content Mode */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+            <label className="block text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] mb-1">
               Print Content
             </label>
             <select
@@ -781,7 +785,7 @@ export function BoutSheetsModal({
               onChange={(e) =>
                 setContentMode(e.target.value as 'both' | 'flowcharts' | 'sheets')
               }
-              className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 text-xs"
+              className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D] text-xs"
             >
               <option value="both">Sheets + Flowcharts (Default)</option>
               <option value="flowcharts">Flowcharts Only</option>
@@ -791,13 +795,13 @@ export function BoutSheetsModal({
 
           {/* Space-Saving Layout */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+            <label className="block text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] mb-1">
               Space-Saving Layout
             </label>
             <select
               value={perPage}
               onChange={(e) => setPerPage(Number(e.target.value) as 1 | 2 | 4)}
-              className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 text-xs"
+              className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D] text-xs"
             >
               <option value={2}>2 Sheets / Page (Standard)</option>
               <option value={4}>4 Sheets / Page (50% Paper Saved)</option>
@@ -807,7 +811,7 @@ export function BoutSheetsModal({
 
           {/* Kata System */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+            <label className="block text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] mb-1">
               Kata Judging System
             </label>
             <select
@@ -815,7 +819,7 @@ export function BoutSheetsModal({
               onChange={(e) =>
                 setKataJudgingSystem(e.target.value as 'scoring' | 'flags')
               }
-              className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 text-xs"
+              className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D] text-xs"
             >
               <option value="scoring">Point Scoring (Default)</option>
               <option value="flags">WKF Flag System (Red/Blue)</option>
@@ -825,13 +829,13 @@ export function BoutSheetsModal({
           {/* Flag Judge Count or Tatami */}
           {kataJudgingSystem === 'flags' ? (
             <div>
-              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+              <label className="block text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] mb-1">
                 WKF Flag Judges
               </label>
               <select
                 value={flagJudgeCount}
                 onChange={(e) => setFlagJudgeCount(Number(e.target.value) as 3 | 5)}
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 text-xs"
+                className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D] text-xs"
               >
                 <option value={5}>5 Judges (WKF Standard)</option>
                 <option value={3}>3 Judges</option>
@@ -839,7 +843,7 @@ export function BoutSheetsModal({
             </div>
           ) : (
             <div>
-              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+              <label className="block text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] mb-1">
                 Tatami / Ring Label
               </label>
               <input
@@ -847,7 +851,7 @@ export function BoutSheetsModal({
                 value={tatamiLabel}
                 onChange={(e) => setTatamiLabel(e.target.value)}
                 placeholder="e.g. Tatami 1"
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 text-xs"
+                className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D] text-xs"
               />
             </div>
           )}
@@ -855,14 +859,14 @@ export function BoutSheetsModal({
 
         {/* PREVIEW SUB-NAV / TABS */}
         <div className="flex items-center justify-between gap-3 pt-3 pb-2">
-          <div className="inline-flex p-0.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-semibold">
+          <div className="inline-flex p-1 rounded-[10px] bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] text-xs font-semibold">
             <button
               type="button"
               onClick={() => setPreviewTab('packets')}
-              className={`px-3 py-1 rounded-md transition-all ${
+              className={`px-3 py-1 rounded-lg transition-all ${
                 previewTab === 'packets'
-                  ? 'bg-slate-800 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] shadow-sm border border-[#E8E2D8] dark:border-[#22201D]'
+                  : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
               }`}
             >
               Category Packets ({categoryPackets.length})
@@ -870,10 +874,10 @@ export function BoutSheetsModal({
             <button
               type="button"
               onClick={() => setPreviewTab('flowcharts')}
-              className={`px-3 py-1 rounded-md transition-all ${
+              className={`px-3 py-1 rounded-lg transition-all ${
                 previewTab === 'flowcharts'
-                  ? 'bg-slate-800 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] shadow-sm border border-[#E8E2D8] dark:border-[#22201D]'
+                  : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
               }`}
             >
               Flowcharts Only ({categoryPackets.length})
@@ -881,19 +885,19 @@ export function BoutSheetsModal({
             <button
               type="button"
               onClick={() => setPreviewTab('sheets')}
-              className={`px-3 py-1 rounded-md transition-all ${
+              className={`px-3 py-1 rounded-lg transition-all ${
                 previewTab === 'sheets'
-                  ? 'bg-slate-800 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] shadow-sm border border-[#E8E2D8] dark:border-[#22201D]'
+                  : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
               }`}
             >
               Bout Sheets Only ({printableBouts.length})
             </button>
           </div>
 
-          <div className="text-xs text-slate-400 font-mono-tabular hidden sm:block">
+          <div className="text-xs text-[#716D65] dark:text-[#A8A298] font-mono-tabular hidden sm:block">
             {perPage === 4 ? (
-              <span className="text-emerald-400 font-semibold">
+              <span className="text-[#296D4C] dark:text-[#5AD197] font-semibold">
                 Compact 4-Up Grid (Saves 50% Paper)
               </span>
             ) : (
@@ -905,7 +909,7 @@ export function BoutSheetsModal({
         {/* SCROLLABLE PREVIEW AREA */}
         <div className="flex-1 overflow-y-auto scrollbar-thin py-3 space-y-6">
           {categoryPackets.length === 0 ? (
-            <div className="py-16 text-center text-sm text-slate-400">
+            <div className="py-16 text-center text-sm text-[#716D65] dark:text-[#A8A298]">
               No brackets or bouts match your selected category/discipline filter.
             </div>
           ) : previewTab === 'flowcharts' ? (
@@ -940,18 +944,18 @@ export function BoutSheetsModal({
             categoryPackets.map(({ bracket, bouts }) => (
               <div
                 key={bracket.id}
-                className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-4"
+                className="p-4 rounded-2xl bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] space-y-4"
               >
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+                <div className="flex items-center justify-between pb-2 border-b border-[#E8E2D8] dark:border-[#22201D]">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-200">
+                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298]">
                       Category Packet
                     </span>
-                    <span className="text-sm font-extrabold text-white">
+                    <span className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                       {bracket.divisionName}
                     </span>
                   </div>
-                  <span className="text-xs font-mono-tabular text-slate-400">
+                  <span className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
                     {bouts.length} {bouts.length === 1 ? 'bout' : 'bouts'}
                   </span>
                 </div>
@@ -989,18 +993,18 @@ export function BoutSheetsModal({
         </div>
 
         {/* ACTIONS FOOTER */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-800">
-          <div className="text-xs text-slate-400 font-mono-tabular">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
+          <div className="text-xs text-[#716D65] dark:text-[#A8A298] font-mono-tabular">
             Ready to print:{' '}
-            <span className="text-white font-bold">{targetBrackets.length} categories</span> ·{' '}
-            <span className="text-white font-bold">{printableBouts.length} bouts</span>
+            <span className="text-[#27251F] dark:text-[#F5F2EB] font-bold">{targetBrackets.length} categories</span> ·{' '}
+            <span className="text-[#27251F] dark:text-[#F5F2EB] font-bold">{printableBouts.length} bouts</span>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors"
+              className="px-4 py-2 text-xs font-semibold text-[#716D65] dark:text-[#A8A298] bg-[#F7F4ED] dark:bg-[#000000] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
             >
               Cancel
             </button>
@@ -1008,7 +1012,7 @@ export function BoutSheetsModal({
               type="button"
               disabled={printableBouts.length === 0 && targetBrackets.length === 0}
               onClick={handleTriggerPrintAction}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 disabled:opacity-40 rounded-lg transition-colors"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] border border-[#D8D0C2] dark:border-[#302D28] disabled:opacity-40 rounded-[10px] transition-colors"
             >
               <Printer className="w-3.5 h-3.5" aria-hidden="true" />
               Direct Print
@@ -1019,7 +1023,7 @@ export function BoutSheetsModal({
                 exportingPdf || (printableBouts.length === 0 && targetBrackets.length === 0)
               }
               onClick={handleDownloadPdf}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-lg transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#B9954D] hover:bg-[#A7833D] disabled:opacity-40 rounded-[10px] transition-colors"
             >
               <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
               {exportingPdf ? 'Generating PDF...' : 'Download PDF Packet'}

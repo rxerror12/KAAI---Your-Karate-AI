@@ -348,39 +348,39 @@ export function BoutTimelineSignOffModal({
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-[#27251F]/45 dark:bg-black/80 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="bout-timeline-signoff-title"
-        className="w-full max-w-4xl max-h-[92vh] rounded-2xl bg-[#0F172A] border border-slate-700/80 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-4xl max-h-[92vh] rounded-[20px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] shadow-[0_24px_64px_rgba(39,37,31,0.18)] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* HEADER */}
-        <div className="px-6 py-4 bg-[#0B1120] border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-[#FFFDF9] dark:bg-[#111111] border-b border-[#EEE9E0] dark:border-[#1B1A17] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-blue-500/15 border border-blue-500/40 flex items-center justify-center">
-              <FileSignature className="w-5 h-5 text-blue-400" />
+            <div className="w-9 h-9 rounded-[10px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#D8D0C2] dark:border-[#302D28] flex items-center justify-center">
+              <FileSignature className="w-5 h-5 text-[#B9954D] dark:text-[#D9B76E]" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 id="bout-timeline-signoff-title" className="text-base font-extrabold text-white">
+                <h2 id="bout-timeline-signoff-title" className="text-base font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                   Bout #{bout.number} Timeline &amp; Optional Sign-Off
                 </h2>
                 {signOff ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-extrabold uppercase">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[#32835C]/12 border border-[#32835C]/30 text-[#32835C] dark:text-[#4BC489] text-[10px] font-extrabold uppercase">
                     <ShieldCheck className="w-3 h-3" />
                     {signOff.signatureDataUrl ? 'Signed & Locked' : 'Timestamp Locked'}
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold uppercase">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] text-[10px] font-bold uppercase">
                     Optional
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#716D65] dark:text-[#A8A298]">
                 {bracket.divisionName} · {roundLabel}
                 {bracket.tatami ? ` · ${bracket.tatami}` : ''} · AKA {liveAkaScore}
                 {liveAkaSenshu ? ' (S)' : ''} vs AO {liveAoScore}
@@ -394,16 +394,16 @@ export function BoutTimelineSignOffModal({
             <button
               type="button"
               onClick={handleExportOfficialPdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] transition-colors"
             >
-              <FileDown className="w-3.5 h-3.5 text-blue-400" />
+              <FileDown className="w-3.5 h-3.5 text-[#4776AD] dark:text-[#75ACE8]" />
               Export PDF Report
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close timeline and sign-off dialog"
-              className="p-2 rounded-lg text-slate-400 hover:text-white bg-slate-900 border border-slate-700"
+              className="p-2 rounded-[10px] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -411,20 +411,20 @@ export function BoutTimelineSignOffModal({
         </div>
 
         {/* BODY */}
-        <div className="flex-1 overflow-y-auto p-5 md:p-6 grid lg:grid-cols-12 gap-6">
+        <div className="flex-1 overflow-y-auto p-5 md:p-6 grid lg:grid-cols-12 gap-6 bg-[#FFFDF9] dark:bg-[#111111]">
           {/* LEFT: TIMESTAMPED TIMELINE */}
           <div className="lg:col-span-6 flex flex-col min-h-0">
             <div className="flex items-center justify-between mb-3">
-              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                <Clock className="w-4 h-4 text-amber-400" />
+              <div className="text-xs font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E]" />
                 Match Clock Event Log ({timeline.length})
               </div>
-              <span className="text-[11px] text-slate-400">Chronological audit trail</span>
+              <span className="text-[11px] text-[#716D65] dark:text-[#A8A298]">Chronological audit trail</span>
             </div>
 
-            <div className="flex-1 min-h-[260px] max-h-[420px] overflow-y-auto scrollbar-thin rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-2">
+            <div className="flex-1 min-h-[260px] max-h-[420px] overflow-y-auto scrollbar-thin rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 space-y-2">
               {timeline.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-500">
+                <div className="py-12 text-center text-xs text-[#A09A90] dark:text-[#787268]">
                   No match events logged yet. Score points, penalties, Senshu, or start the clock to record timestamps automatically.
                 </div>
               ) : (
@@ -433,31 +433,31 @@ export function BoutTimelineSignOffModal({
                   return (
                     <div
                       key={ev.id}
-                      className="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-800/80 text-xs"
+                      className="flex items-start gap-2.5 px-3 py-2 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] text-xs"
                     >
-                      <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono-tabular font-extrabold text-amber-300 shrink-0">
+                      <span className="px-2 py-0.5 rounded-[8px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#D8D0C2] dark:border-[#302D28] font-mono-tabular font-extrabold text-[#A7833D] dark:text-[#D4AF63] shrink-0">
                         {ev.matchClock}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {ev.side && (
                             <span
-                              className={`px-1.5 py-0.2 rounded text-[10px] font-extrabold uppercase ${
+                              className={`px-1.5 py-0.2 rounded-[6px] text-[10px] font-extrabold uppercase ${
                                 ev.side === 'aka'
-                                  ? 'bg-red-950 text-red-300 border border-red-700/60'
-                                  : 'bg-blue-950 text-blue-300 border border-blue-700/60'
+                                  ? 'bg-[#C83E35]/10 text-[#C83E35] dark:text-[#F26B61] border border-[#C83E35]/25'
+                                  : 'bg-[#2861CE]/10 text-[#2861CE] dark:text-[#6CA2FF] border border-[#2861CE]/25'
                               }`}
                             >
                               {ev.side}
                             </span>
                           )}
-                          <span className="font-bold text-white">{ev.action}</span>
+                          <span className="font-bold text-[#27251F] dark:text-[#F5F2EB]">{ev.action}</span>
                         </div>
                         {ev.detail && (
-                          <div className="text-[11px] text-slate-400 mt-0.5">{ev.detail}</div>
+                          <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] mt-0.5">{ev.detail}</div>
                         )}
                       </div>
-                      <span className="text-[10px] font-mono-tabular text-slate-500 shrink-0">
+                      <span className="text-[10px] font-mono-tabular text-[#A09A90] dark:text-[#787268] shrink-0">
                         {wall}
                       </span>
                     </div>
@@ -470,27 +470,27 @@ export function BoutTimelineSignOffModal({
           {/* RIGHT: OPTIONAL OFFICIAL TIMESTAMP LOCK & SIGNATURE PAD */}
           <div className="lg:col-span-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                <FileSignature className="w-4 h-4 text-emerald-400" />
+              <div className="text-xs font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+                <FileSignature className="w-4 h-4 text-[#32835C] dark:text-[#4BC489]" />
                 Official Timestamp &amp; Sign-Off (Optional)
               </div>
-              <span className="text-[11px] text-slate-400">Not required to complete bout</span>
+              <span className="text-[11px] text-[#716D65] dark:text-[#A8A298]">Not required to complete bout</span>
             </div>
 
             {signOff && !editingLocked ? (
-              <div className="rounded-xl bg-emerald-950/25 border border-emerald-700/60 p-4 space-y-4">
+              <div className="rounded-[16px] bg-[#32835C]/6 border border-[#32835C]/25 p-4 space-y-4">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 text-emerald-300 font-bold text-sm">
+                  <div className="flex items-center gap-2 text-[#32835C] dark:text-[#4BC489] font-bold text-sm">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
                     {signOff.signatureDataUrl
                       ? 'Official Report Signed & Locked'
                       : 'Timestamp Locked (Signature Omitted)'}
                   </div>
-                  <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <Lock className="w-4 h-4 text-[#32835C] dark:text-[#4BC489] shrink-0" />
                 </div>
 
                 {signOff.signatureDataUrl ? (
-                  <div className="rounded-lg bg-[#090E1A] border border-slate-800 p-2 flex items-center justify-center">
+                  <div className="rounded-[10px] bg-[#090E1A] border border-[#D8D0C2] dark:border-[#302D28] p-2 flex items-center justify-center">
                     <img
                       src={signOff.signatureDataUrl}
                       alt={`Signature of ${signOff.signedBy}`}
@@ -498,31 +498,31 @@ export function BoutTimelineSignOffModal({
                     />
                   </div>
                 ) : (
-                  <div className="rounded-lg bg-[#090E1A]/70 border border-dashed border-slate-800 px-3 py-5 text-center text-xs text-slate-400">
+                  <div className="rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] border border-dashed border-[#D8D0C2] dark:border-[#302D28] px-3 py-5 text-center text-xs text-[#716D65] dark:text-[#A8A298]">
                     Locked without handwritten signature (signature is optional).
                   </div>
                 )}
 
                 <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2">
-                    <div className="text-[10px] text-slate-400">Official Name</div>
-                    <div className="font-bold text-white mt-0.5">{signOff.signedBy}</div>
+                  <div className="rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] px-3 py-2">
+                    <div className="text-[10px] text-[#716D65] dark:text-[#A8A298]">Official Name</div>
+                    <div className="font-bold text-[#27251F] dark:text-[#F5F2EB] mt-0.5">{signOff.signedBy}</div>
                   </div>
-                  <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2">
-                    <div className="text-[10px] text-slate-400">Role</div>
-                    <div className="font-bold text-white mt-0.5">{signOff.role}</div>
+                  <div className="rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] px-3 py-2">
+                    <div className="text-[10px] text-[#716D65] dark:text-[#A8A298]">Role</div>
+                    <div className="font-bold text-[#27251F] dark:text-[#F5F2EB] mt-0.5">{signOff.role}</div>
                   </div>
                 </div>
 
-                <div className="text-[11px] text-slate-400 font-mono-tabular">
+                <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] font-mono-tabular">
                   Locked At: {safeFormatDateTime(signOff.signedAt)}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-900/50">
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#32835C]/20">
                   <button
                     type="button"
                     onClick={() => void handleUnlockReSign()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB]"
                   >
                     <Unlock className="w-3.5 h-3.5" />
                     Update / Re-Sign
@@ -531,7 +531,7 @@ export function BoutTimelineSignOffModal({
                     type="button"
                     disabled={saving}
                     onClick={() => void handleClearSavedSignOff()}
-                    className="px-3 py-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-700/60 text-xs font-semibold text-rose-200"
+                    className="px-3 py-2 rounded-[10px] bg-[#C83E35]/10 hover:bg-[#C83E35]/18 border border-[#C83E35]/30 text-xs font-semibold text-[#C83E35] dark:text-[#F26B61]"
                   >
                     Unlock / Clear
                   </button>
@@ -540,13 +540,13 @@ export function BoutTimelineSignOffModal({
             ) : (
               <form
                 onSubmit={(e) => void handleConfirmSignOff(e)}
-                className="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-3"
+                className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3"
               >
                 <div className="grid sm:grid-cols-2 gap-3">
                   <div>
                     <label
                       htmlFor="signoff-name"
-                      className="block text-[11px] font-semibold text-slate-300 mb-1"
+                      className="block text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] mb-1"
                     >
                       Official Name (Optional)
                     </label>
@@ -556,14 +556,14 @@ export function BoutTimelineSignOffModal({
                       value={signedBy}
                       onChange={(e) => setSignedBy(e.target.value)}
                       placeholder="Optional — defaults to role"
-                      className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="signoff-role"
-                      className="block text-[11px] font-semibold text-slate-300 mb-1"
+                      className="block text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] mb-1"
                     >
                       Official Role
                     </label>
@@ -571,7 +571,7 @@ export function BoutTimelineSignOffModal({
                       id="signoff-role"
                       value={role}
                       onChange={(e) => setRole(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                     >
                       {SIGNER_ROLES.map((r) => (
                         <option key={r} value={r}>
@@ -584,20 +584,20 @@ export function BoutTimelineSignOffModal({
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] font-semibold text-slate-300">
+                    <span className="text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB]">
                       Touchscreen / Mouse Signature Pad (Optional)
                     </span>
                     <button
                       type="button"
                       onClick={clearSignaturePad}
-                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white"
+                      className="inline-flex items-center gap-1 text-[11px] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]"
                     >
                       <Eraser className="w-3 h-3" />
                       Clear Pad
                     </button>
                   </div>
 
-                  <div className="rounded-xl overflow-hidden border-2 border-dashed border-slate-700 bg-[#090E1A]">
+                  <div className="rounded-[12px] overflow-hidden border-2 border-dashed border-[#D8D0C2] dark:border-[#302D28] bg-[#090E1A]">
                     <canvas
                       ref={canvasRef}
                       width={520}
@@ -609,13 +609,13 @@ export function BoutTimelineSignOffModal({
                       className="w-full h-40 touch-none cursor-crosshair block"
                     />
                   </div>
-                  <p className="text-[10px] text-slate-500 mt-1">
+                  <p className="text-[10px] text-[#716D65] dark:text-[#A8A298] mt-1">
                     Optional: draw signature above line, or lock timestamp directly without signing.
                   </p>
                 </div>
 
                 {errorMsg && (
-                  <div className="rounded-lg bg-rose-950/60 border border-rose-700/70 px-3 py-2 text-xs text-rose-200">
+                  <div className="rounded-[10px] bg-[#C83E35]/10 border border-[#C83E35]/30 px-3 py-2 text-xs text-[#C83E35] dark:text-[#F26B61] font-medium">
                     {errorMsg}
                   </div>
                 )}
@@ -625,7 +625,7 @@ export function BoutTimelineSignOffModal({
                     <button
                       type="button"
                       onClick={() => setEditingLocked(false)}
-                      className="px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 bg-slate-900 border border-slate-700"
+                      className="px-3 py-2 rounded-[10px] text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28]"
                     >
                       Cancel
                     </button>
@@ -633,7 +633,7 @@ export function BoutTimelineSignOffModal({
                   <button
                     type="submit"
                     disabled={saving}
-                    className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-extrabold transition-colors"
+                    className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#32835C] hover:bg-[#296E4D] disabled:opacity-40 text-white text-xs font-extrabold transition-colors"
                   >
                     <Lock className="w-3.5 h-3.5" />
                     {saving

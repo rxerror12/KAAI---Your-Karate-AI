@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+# Replace with your production custom domain before publishing:
+# Sitemap: https://your-domain.example/sitemap.xml
+Sitemap: /sitemap.xml

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,20 +7,51 @@
     <meta name="description" content="Professional WKF karate tournament management platform for divisions, athlete intake, single-elimination brackets, and live digital tatami scoreboards." />
     <meta property="og:title" content="KAAI PRO – Tournament Command" />
     <meta property="og:description" content="Professional WKF karate tournament management platform for divisions, athlete intake, single-elimination brackets, and live digital tatami scoreboards." />
+    <meta property="og:site_name" content="KAAI PRO" />
+    <meta property="og:image" content="/pwa-512x512.png" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#111318" />
+    <meta name="twitter:title" content="KAAI PRO – Tournament Command" />
+    <meta name="twitter:description" content="Professional WKF karate tournament management platform for divisions, athlete intake, single-elimination brackets, and live digital tatami scoreboards." />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "KAAI PRO – Tournament Command",
+        "applicationCategory": "SportsApplication",
+        "operatingSystem": "Web",
+        "description": "Professional WKF karate tournament management platform for divisions, athlete intake, single-elimination brackets, and live digital tatami scoreboards."
+      }
+    </script>
+    <meta name="theme-color" content="#000000" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="KAAI PRO" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      (function () {
+        try {
+          var raw = window.localStorage.getItem('kaai_app_settings_v1');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var isLight = parsed && parsed.theme === 'light';
+          document.documentElement.classList.toggle('dark', !isLight);
+          document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isLight ? '#F7F4ED' : '#000000');
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.style.colorScheme = 'dark';
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,700;1,800&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+JP:wght@700;900&family=Oswald:wght@600;700&display=swap" rel="stylesheet" />
   </head>
-  <body class="bg-[#111318] text-[#F4F5F7] antialiased">
+  <body class="bg-[#F7F4ED] dark:bg-[#000000] text-[#27251F] dark:text-[#F5F2EB] antialiased selection:bg-[#EDE5D2] selection:text-[#27251F] dark:selection:bg-[#B9954D]/30 dark:selection:text-[#F5F2EB]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

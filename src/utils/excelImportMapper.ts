@@ -1,4 +1,4 @@
-import type { AthleteDiscipline, Gender } from '../types';
+import type { AthleteDiscipline, Gender, StaffRole } from '../types';
 
 export type AthleteImportField =
   | 'name'
@@ -353,6 +353,9 @@ export function parseGenderFlexible(raw: unknown): Gender | null {
   ) {
     return 'Female';
   }
+  if (s === 'mixed' || s === 'coed' || s === 'open') {
+    return 'Mixed';
+  }
   return null;
 }
 
@@ -376,6 +379,320 @@ export function parseDisciplineFlexible(raw: unknown): AthleteDiscipline | null 
   }
   if (s === 'kumite' || s === 'ku' || s === 'sparring' || /^kumite\b/.test(s)) {
     return 'Kumite';
+  }
+  return null;
+}
+
+export type StaffImportField =
+  | 'name'
+  | 'role'
+  | 'designation'
+  | 'dojo'
+  | 'assignedMat'
+  | 'phone'
+  | 'email'
+  | 'licenseId';
+
+export interface StaffColumnMappingResult {
+  mapping: Record<StaffImportField, string | null>;
+  sources: Partial<Record<StaffImportField, ColumnMappingSource>>;
+  headers: string[];
+}
+
+export const STAFF_IMPORT_FIELDS: Array<{
+  key: StaffImportField;
+  label: string;
+  required?: boolean;
+  requiredHint: string;
+}> = [
+  { key: 'name', label: 'Full Name', required: true, requiredHint: 'Referee or volunteer full name' },
+  { key: 'role', label: 'Role', required: true, requiredHint: 'Referee or Volunteer' },
+  { key: 'designation', label: 'Designation / Title', requiredHint: 'e.g. Chief Referee, Corner Judge, Scorekeeper' },
+  { key: 'dojo', label: 'Dojo / Organization', requiredHint: 'Association, Federation, Club, or Committee' },
+  { key: 'assignedMat', label: 'Assigned Mat', requiredHint: 'e.g. Tatami 1, Ring A, Check-In Desk' },
+  { key: 'phone', label: 'Phone', requiredHint: 'Mobile or contact number' },
+  { key: 'email', label: 'Email', requiredHint: 'Email address' },
+  { key: 'licenseId', label: 'License / ID Code', requiredHint: 'Official license or accreditation ID' },
+];
+
+const STAFF_EXACT_HEADERS: Record<StaffImportField, string[]> = {
+  name: ['name', 'full name', 'staff name', 'referee name', 'volunteer name', 'official name'],
+  role: ['role', 'type', 'category', 'staff role', 'staff type'],
+  designation: ['designation', 'title', 'position', 'duty', 'assignment', 'post'],
+  dojo: ['dojo', 'organization', 'organisation', 'association', 'affiliation', 'club', 'dojo/org'],
+  assignedMat: ['assigned mat', 'mat', 'tatami', 'ring', 'area', 'station'],
+  phone: ['phone', 'mobile', 'contact', 'phone number', 'tel', 'whatsapp'],
+  email: ['email', 'e-mail', 'email address', 'mail'],
+  licenseId: ['license id', 'license', 'id', 'id code', 'badge', 'pass code', 'license number', 'official id'],
+};
+
+const STAFF_SYNONYM_ALIASES: Record<StaffImportField, string[]> = {
+  name: [
+    'name',
+    'full name',
+    'fullname',
+    'staff name',
+    'referee name',
+    'volunteer name',
+    'official name',
+    'official',
+    'member name',
+    'person',
+    'person name',
+    'volunteer',
+    'referee',
+    'judge name',
+  ],
+  role: [
+    'role',
+    'staff role',
+    'type',
+    'staff type',
+    'category',
+    'group',
+    'department',
+    'role type',
+    'function',
+    'capacity',
+    'crew type',
+  ],
+  designation: [
+    'designation',
+    'title',
+    'position',
+    'duty',
+    'duties',
+    'assignment',
+    'post',
+    'rank',
+    'grade',
+    'sub role',
+    'subrole',
+    'job title',
+    'responsibility',
+    'service area',
+    'qualification',
+  ],
+  dojo: [
+    'dojo',
+    'club',
+    'organization',
+    'organisation',
+    'org',
+    'association',
+    'affiliation',
+    'federation',
+    'academy',
+    'school',
+    'committee',
+    'branch',
+    'team',
+    'unit',
+    'state',
+    'district',
+    'institute',
+    'dojo org',
+  ],
+  assignedMat: [
+    'assigned mat',
+    'mat',
+    'tatami',
+    'ring',
+    'court',
+    'area',
+    'station',
+    'desk',
+    'zone',
+    'ring number',
+    'mat number',
+    'tatami number',
+    'location',
+    'posting',
+  ],
+  phone: [
+    'phone',
+    'mobile',
+    'contact',
+    'contact no',
+    'contact number',
+    'phone number',
+    'phone no',
+    'mobile no',
+    'mobile number',
+    'cell',
+    'tel',
+    'telephone',
+    'whatsapp',
+  ],
+  email: ['email', 'e mail', 'email address', 'email id', 'mail', 'mail id'],
+  licenseId: [
+    'license',
+    'licence',
+    'license id',
+    'licence id',
+    'license no',
+    'license number',
+    'licence number',
+    'id code',
+    'id number',
+    'id no',
+    'badge',
+    'badge id',
+    'badge no',
+    'pass code',
+    'official id',
+    'accreditation id',
+    'reg no',
+    'registration no',
+  ],
+};
+
+function scoreStaffHeaderMatch(header: string, field: StaffImportField): {
+  score: number;
+  isExact: boolean;
+} {
+  const rawLower = header.trim().toLowerCase();
+  if (STAFF_EXACT_HEADERS[field].includes(rawLower)) {
+    return { score: 100, isExact: true };
+  }
+
+  const norm = normalizeHeaderToken(header);
+  if (!norm) return { score: 0, isExact: false };
+
+  const aliases = STAFF_SYNONYM_ALIASES[field];
+  if (aliases.includes(norm)) {
+    return { score: 94, isExact: false };
+  }
+
+  const normWords = new Set(norm.split(' '));
+  let bestScore = 0;
+
+  for (const alias of aliases) {
+    const aliasWords = alias.split(' ');
+    if (norm.includes(alias) || alias.includes(norm)) {
+      const containment =
+        Math.min(norm.length, alias.length) / Math.max(norm.length, alias.length);
+      bestScore = Math.max(bestScore, Math.round(72 + containment * 18));
+    }
+
+    const overlap = aliasWords.filter((w) => normWords.has(w)).length;
+    if (overlap > 0) {
+      const overlapRatio = overlap / Math.max(normWords.size, aliasWords.length);
+      bestScore = Math.max(bestScore, Math.round(68 + overlapRatio * 20));
+    }
+
+    const dist = levenshtein(norm, alias);
+    const maxLen = Math.max(norm.length, alias.length);
+    if (maxLen >= 3 && dist <= 2) {
+      const sim = 1 - dist / maxLen;
+      if (sim >= 0.65) {
+        bestScore = Math.max(bestScore, Math.round(62 + sim * 25));
+      }
+    }
+  }
+
+  return { score: bestScore, isExact: false };
+}
+
+function scoreStaffValueHeuristic(
+  header: string,
+  sampleRows: Array<Record<string, unknown>>,
+  field: StaffImportField,
+): number {
+  const values = sampleRows
+    .slice(0, 12)
+    .map((r) => r[header])
+    .filter((v) => v !== null && v !== undefined && String(v).trim() !== '');
+  if (values.length === 0) return 0;
+
+  let hits = 0;
+  for (const v of values) {
+    const s = String(v).trim();
+    if (field === 'email') {
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) hits++;
+    } else if (field === 'phone') {
+      const digits = s.replace(/\D/g, '');
+      if (digits.length >= 7 && digits.length <= 15 && /^[+\d\s().-]+$/.test(s)) hits++;
+    } else if (field === 'role') {
+      if (parseStaffRoleFlexible(s) !== null) hits++;
+    } else if (field === 'assignedMat') {
+      if (/^(tatami|mat|ring|court)\s*#?\s*\d+/i.test(s)) hits++;
+    }
+  }
+
+  const ratio = hits / values.length;
+  return ratio >= 0.7 ? Math.round(ratio * 60) : 0;
+}
+
+export function smartMapStaffColumns(
+  headers: string[],
+  sampleRows: Array<Record<string, unknown>> = [],
+): StaffColumnMappingResult {
+  const mapping: Record<StaffImportField, string | null> = {
+    name: null,
+    role: null,
+    designation: null,
+    dojo: null,
+    assignedMat: null,
+    phone: null,
+    email: null,
+    licenseId: null,
+  };
+  const sources: Partial<Record<StaffImportField, ColumnMappingSource>> = {};
+  const usedHeaders = new Set<string>();
+
+  type Candidate = {
+    field: StaffImportField;
+    header: string;
+    score: number;
+    isExact: boolean;
+  };
+  const candidates: Candidate[] = [];
+
+  for (const field of STAFF_IMPORT_FIELDS.map((f) => f.key)) {
+    for (const header of headers) {
+      const { score, isExact } = scoreStaffHeaderMatch(header, field);
+      const valBonus = score < 80 ? scoreStaffValueHeuristic(header, sampleRows, field) : 0;
+      const combined = Math.max(score, valBonus);
+      if (combined >= 58) {
+        candidates.push({ field, header, score: combined, isExact });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (a.isExact !== b.isExact) return a.isExact ? -1 : 1;
+    return b.score - a.score;
+  });
+
+  for (const cand of candidates) {
+    if (mapping[cand.field] !== null || usedHeaders.has(cand.header)) continue;
+    mapping[cand.field] = cand.header;
+    sources[cand.field] = cand.isExact ? 'exact' : 'smart';
+    usedHeaders.add(cand.header);
+  }
+
+  return { mapping, sources, headers };
+}
+
+export function parseStaffRoleFlexible(raw: unknown): StaffRole | null {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (!s) return null;
+  if (
+    /\b(referee|ref|judge|umpire|official|shushin|fukushin|kansa|arbiter|chief ref|wkf judge|akf|national ref|state ref)\b/.test(
+      s,
+    )
+  ) {
+    return 'referee';
+  }
+  if (
+    /\b(volunteer|vol|crew|staff|helper|support|runner|timekeeper|timer|scorekeeper|scorer|table|desk|check-in|checkin|medical|medic|doctor|nurse|paramedic|security|usher|host|steward|media|coordinator|logistics|operations|ops)\b/.test(
+      s,
+    )
+  ) {
+    return 'volunteer';
   }
   return null;
 }

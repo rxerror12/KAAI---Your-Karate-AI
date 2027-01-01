@@ -9,6 +9,10 @@ import {
   type MedalPlaceKey,
 } from './athleteStats';
 import { calcAge } from './tournament';
+import {
+  buildCertificateVerificationUrl,
+  deriveCertificateSerial,
+} from './certVerification';
 
 export type CertificateMode = 'designed' | 'template';
 export type CertificateTheme =
@@ -56,6 +60,23 @@ export interface CertificateTemplateFields {
   };
 }
 
+export type CertificateCategory = 'winner' | 'referee' | 'volunteer';
+
+export interface CertificateStaffProfile {
+  headline: string;
+  subtitle: string;
+  ribbonTitle: string;
+  citationText: string;
+  serviceHighlight: string;
+  sealLabel: string;
+  theme: CertificateTheme;
+  showDojoOnCert: boolean;
+  showDateOnCert: boolean;
+  showSealOnCert: boolean;
+  signatories: CertificateSignatory[];
+  templateFields: CertificateTemplateFields;
+}
+
 export interface CertificateSettings {
   mode: CertificateMode;
   theme: CertificateTheme;
@@ -66,9 +87,14 @@ export interface CertificateSettings {
   showDateOnCert: boolean;
   showDojoOnCert: boolean;
   showSealOnCert: boolean;
+  showVerificationQr: boolean;
   signatories: CertificateSignatory[];
   templateFileName: string | null;
   templateFields: CertificateTemplateFields;
+  staffProfiles: {
+    referee: CertificateStaffProfile;
+    volunteer: CertificateStaffProfile;
+  };
 }
 
 export const SIGNATORY_PRESETS: string[] = [
@@ -154,6 +180,103 @@ export function getDefaultTemplateFields(): CertificateTemplateFields {
   };
 }
 
+export function getDefaultStaffProfile(role: 'referee' | 'volunteer'): CertificateStaffProfile {
+  const defaultFields = getDefaultTemplateFields();
+  if (role === 'referee') {
+    return {
+      headline: 'CERTIFICATE OF APPRECIATION',
+      subtitle: 'Official Technical & Officiating Recognition',
+      ribbonTitle: 'OFFICIAL REFEREE  ·  CHAMPIONSHIP SERVICE',
+      citationText:
+        'in sincere recognition of their valued officiating, fairness, and integrity on the tatami during',
+      serviceHighlight: 'Officiating Panel · Referee & Judge Corps',
+      sealLabel: 'REF',
+      theme: 'navy-gold',
+      showDojoOnCert: true,
+      showDateOnCert: true,
+      showSealOnCert: true,
+      signatories: [
+        { id: 'ref-sig-1', roleTitle: 'Chief Referee', printedName: '' },
+        { id: 'ref-sig-2', roleTitle: 'Tournament Director', printedName: '' },
+      ],
+      templateFields: {
+        ...defaultFields,
+        awardTitle: { ...defaultFields.awardTitle, color: '#1E3A8A' },
+      },
+    };
+  }
+  return {
+    headline: 'CERTIFICATE OF APPRECIATION',
+    subtitle: 'Official Championship Service & Support Recognition',
+    ribbonTitle: 'TOURNAMENT VOLUNTEER  ·  DEDICATED SERVICE',
+    citationText:
+      'in grateful recognition of their dedicated time, commitment, and support throughout',
+    serviceHighlight: 'Tournament Operations & Event Support',
+    sealLabel: 'VOL',
+    theme: 'crimson-gold',
+    showDojoOnCert: true,
+    showDateOnCert: true,
+    showSealOnCert: true,
+    signatories: [
+      { id: 'vol-sig-1', roleTitle: 'Organizing Secretary', printedName: '' },
+      { id: 'vol-sig-2', roleTitle: 'Tournament Director', printedName: '' },
+    ],
+    templateFields: {
+      ...defaultFields,
+      awardTitle: { ...defaultFields.awardTitle, color: '#7F1D1D' },
+    },
+  };
+}
+
+export function resolveStaffProfile(
+  settings: CertificateSettings,
+  role: 'referee' | 'volunteer',
+): CertificateStaffProfile {
+  const defaults = getDefaultStaffProfile(role);
+  const raw = settings.staffProfiles?.[role];
+  if (!raw) return defaults;
+  return {
+    headline: raw.headline ?? defaults.headline,
+    subtitle: raw.subtitle ?? defaults.subtitle,
+    ribbonTitle: raw.ribbonTitle ?? defaults.ribbonTitle,
+    citationText: raw.citationText ?? defaults.citationText,
+    serviceHighlight: raw.serviceHighlight ?? defaults.serviceHighlight,
+    sealLabel: raw.sealLabel ?? defaults.sealLabel,
+    theme:
+      raw.theme === 'navy-gold' ||
+      raw.theme === 'crimson-gold' ||
+      raw.theme === 'obsidian-gold' ||
+      raw.theme === 'medal-adaptive'
+        ? raw.theme
+        : defaults.theme,
+    showDojoOnCert:
+      typeof raw.showDojoOnCert === 'boolean' ? raw.showDojoOnCert : defaults.showDojoOnCert,
+    showDateOnCert:
+      typeof raw.showDateOnCert === 'boolean' ? raw.showDateOnCert : defaults.showDateOnCert,
+    showSealOnCert:
+      typeof raw.showSealOnCert === 'boolean' ? raw.showSealOnCert : defaults.showSealOnCert,
+    signatories: Array.isArray(raw.signatories)
+      ? raw.signatories
+          .filter((s) => s && typeof s.roleTitle === 'string')
+          .slice(0, 4)
+          .map((s, idx) => ({
+            id: s.id || `${role}-sig-${idx + 1}`,
+            roleTitle: s.roleTitle,
+            printedName: typeof s.printedName === 'string' ? s.printedName : '',
+          }))
+      : defaults.signatories,
+    templateFields: {
+      tournamentTitle: { ...defaults.templateFields.tournamentTitle, ...raw.templateFields?.tournamentTitle },
+      athleteName: { ...defaults.templateFields.athleteName, ...raw.templateFields?.athleteName },
+      awardTitle: { ...defaults.templateFields.awardTitle, ...raw.templateFields?.awardTitle },
+      divisionName: { ...defaults.templateFields.divisionName, ...raw.templateFields?.divisionName },
+      dojo: { ...defaults.templateFields.dojo, ...raw.templateFields?.dojo },
+      eventDate: { ...defaults.templateFields.eventDate, ...raw.templateFields?.eventDate },
+      signatures: { ...defaults.templateFields.signatures, ...raw.templateFields?.signatures },
+    },
+  };
+}
+
 export function getDefaultCertificateSettings(): CertificateSettings {
   const today = new Date().toLocaleDateString('en-IN', {
     day: '2-digit',
@@ -170,12 +293,17 @@ export function getDefaultCertificateSettings(): CertificateSettings {
     showDateOnCert: true,
     showDojoOnCert: true,
     showSealOnCert: true,
+    showVerificationQr: true,
     signatories: [
       { id: 'sig-1', roleTitle: 'Chief Referee', printedName: '' },
       { id: 'sig-2', roleTitle: 'Tournament Director', printedName: '' },
     ],
     templateFileName: null,
     templateFields: getDefaultTemplateFields(),
+    staffProfiles: {
+      referee: getDefaultStaffProfile('referee'),
+      volunteer: getDefaultStaffProfile('volunteer'),
+    },
   };
 }
 
@@ -248,7 +376,7 @@ export function loadCertificateSettings(): CertificateSettings {
     const defaultFields = getDefaultTemplateFields();
     const rawFields = parsed.templateFields as Partial<CertificateTemplateFields> | undefined;
 
-    return {
+    const baseSettings: CertificateSettings = {
       mode: parsed.mode === 'template' ? 'template' : 'designed',
       theme:
         parsed.theme === 'navy-gold' ||
@@ -273,6 +401,10 @@ export function loadCertificateSettings(): CertificateSettings {
         typeof parsed.showSealOnCert === 'boolean'
           ? parsed.showSealOnCert
           : defaults.showSealOnCert,
+      showVerificationQr:
+        typeof parsed.showVerificationQr === 'boolean'
+          ? parsed.showVerificationQr
+          : defaults.showVerificationQr,
       signatories,
       templateFileName:
         typeof parsed.templateFileName === 'string' ? parsed.templateFileName : null,
@@ -284,6 +416,21 @@ export function loadCertificateSettings(): CertificateSettings {
         dojo: { ...defaultFields.dojo, ...rawFields?.dojo },
         eventDate: { ...defaultFields.eventDate, ...rawFields?.eventDate },
         signatures: { ...defaultFields.signatures, ...rawFields?.signatures },
+      },
+      staffProfiles: defaults.staffProfiles,
+    };
+    const mergedForStaff: CertificateSettings = {
+      ...baseSettings,
+      staffProfiles: {
+        referee: (parsed.staffProfiles?.referee ?? defaults.staffProfiles.referee) as CertificateStaffProfile,
+        volunteer: (parsed.staffProfiles?.volunteer ?? defaults.staffProfiles.volunteer) as CertificateStaffProfile,
+      },
+    };
+    return {
+      ...baseSettings,
+      staffProfiles: {
+        referee: resolveStaffProfile(mergedForStaff, 'referee'),
+        volunteer: resolveStaffProfile(mergedForStaff, 'volunteer'),
       },
     };
   } catch {
@@ -348,6 +495,8 @@ export interface CertificateRecipient {
   placeKey: MedalPlaceKey;
   placeLabel: string;
   tatami?: string | null;
+  serialNumber?: string;
+  recipientType?: CertificateCategory;
 }
 
 type Rgb = [number, number, number];
@@ -620,6 +769,53 @@ function drawSignatureRow(
   });
 }
 
+function getStaffVisuals(
+  profile: CertificateStaffProfile,
+): {
+  title: string;
+  badgeText: string;
+  primaryRgb: Rgb;
+  accentRgb: Rgb;
+  darkAccentRgb: Rgb;
+  ribbonRgb: Rgb;
+  ribbonFoldRgb: Rgb;
+} {
+  const badgeText = (profile.sealLabel.trim() || 'OFFICIAL').slice(0, 6).toUpperCase();
+  const title = profile.ribbonTitle.trim().toUpperCase() || 'CERTIFICATE OF APPRECIATION';
+  if (profile.theme === 'crimson-gold') {
+    return {
+      title,
+      badgeText,
+      primaryRgb: [69, 10, 10],
+      accentRgb: [198, 146, 28],
+      darkAccentRgb: [127, 29, 29],
+      ribbonRgb: [127, 29, 29],
+      ribbonFoldRgb: [69, 10, 10],
+    };
+  }
+  if (profile.theme === 'obsidian-gold') {
+    return {
+      title,
+      badgeText,
+      primaryRgb: [24, 24, 27],
+      accentRgb: [202, 154, 34],
+      darkAccentRgb: [82, 82, 91],
+      ribbonRgb: [39, 39, 42],
+      ribbonFoldRgb: [24, 24, 27],
+    };
+  }
+  // navy-gold or medal-adaptive -> dignified navy & gold ceremonial look (no placement colors)
+  return {
+    title,
+    badgeText,
+    primaryRgb: [15, 23, 42],
+    accentRgb: [201, 151, 26],
+    darkAccentRgb: [30, 58, 138],
+    ribbonRgb: [30, 58, 138],
+    ribbonFoldRgb: [15, 23, 42],
+  };
+}
+
 function drawDesignedCertificatePage(
   doc: jsPDF,
   recipient: CertificateRecipient,
@@ -627,7 +823,18 @@ function drawDesignedCertificatePage(
 ): void {
   const W = 297;
   const H = 210;
-  const visuals = getPlaceVisuals(recipient.placeKey, settings.theme);
+  const isStaff = recipient.recipientType === 'referee' || recipient.recipientType === 'volunteer';
+  const staffProfile = isStaff
+    ? resolveStaffProfile(settings, recipient.recipientType as 'referee' | 'volunteer')
+    : null;
+  const visuals = staffProfile
+    ? getStaffVisuals(staffProfile)
+    : getPlaceVisuals(recipient.placeKey, settings.theme);
+
+  const showDojo = staffProfile ? staffProfile.showDojoOnCert : settings.showDojoOnCert;
+  const showDate = staffProfile ? staffProfile.showDateOnCert : settings.showDateOnCert;
+  const showSeal = staffProfile ? staffProfile.showSealOnCert : settings.showSealOnCert;
+  const activeSignatories = (staffProfile ? staffProfile.signatories : settings.signatories).slice(0, 4);
 
   // 1. Warm ivory parchment canvas
   doc.setFillColor(252, 250, 244);
@@ -706,16 +913,24 @@ function drawDesignedCertificatePage(
   // 4. Ceremonial Headline
   doc.setTextColor(...visuals.primaryRgb);
   doc.setFont('times', 'bold');
-  doc.setFontSize(26);
-  doc.text('CERTIFICATE OF ACHIEVEMENT', W / 2, 58.5, { align: 'center' });
+  const headlineText = (
+    staffProfile ? staffProfile.headline : 'CERTIFICATE OF ACHIEVEMENT'
+  ).toUpperCase();
+  doc.setFontSize(headlineText.length > 28 ? 22 : 26);
+  doc.text(headlineText, W / 2, 58.5, { align: 'center' });
 
   doc.setTextColor(100, 116, 139);
   doc.setFont('times', 'italic');
   doc.setFontSize(11.5);
-  doc.text(settings.subtitle, W / 2, 65.5, { align: 'center' });
+  doc.text(
+    staffProfile ? staffProfile.subtitle : settings.subtitle,
+    W / 2,
+    65.5,
+    { align: 'center' },
+  );
 
-  // 5. Ribbon Placement Banner
-  const ribW = 126;
+  // 5. Ribbon Placement / Recognition Banner
+  const ribW = visuals.title.length > 34 ? 148 : 126;
   const ribH = 10.5;
   const ribX = W / 2 - ribW / 2;
   const ribY = 71;
@@ -741,7 +956,7 @@ function drawDesignedCertificatePage(
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
+  doc.setFontSize(visuals.title.length > 38 ? 9 : 10.5);
   doc.text(visuals.title, W / 2, ribY + 6.9, { align: 'center' });
 
   // 6. Recipient Name & Citation
@@ -752,7 +967,7 @@ function drawDesignedCertificatePage(
 
   doc.setTextColor(...visuals.primaryRgb);
   doc.setFont('times', 'bold');
-  const cleanName = recipient.athleteName.trim() || 'Athlete Name';
+  const cleanName = recipient.athleteName.trim() || (staffProfile ? 'Recipient Name' : 'Athlete Name');
   const nameSize = cleanName.length > 28 ? 22 : cleanName.length > 21 ? 26 : 31;
   doc.setFontSize(nameSize);
   doc.text(cleanName, W / 2, 106.5, { align: 'center' });
@@ -767,53 +982,90 @@ function drawDesignedCertificatePage(
   doc.triangle(W / 2, 109.4, W / 2 - 1.6, 111, W / 2, 112.6, 'F');
 
   let cursorY = 120;
-  if (settings.showDojoOnCert) {
+  if (showDojo) {
     doc.setTextColor(71, 85, 105);
     doc.setFont('times', 'italic');
     doc.setFontSize(12);
-    const dojoText = `Representing  ${recipient.dojo || 'Independent'}`;
+    const dojoText = staffProfile
+      ? `Affiliated with  ${recipient.dojo || settings.organizer || 'Organizing Committee'}`
+      : `Representing  ${recipient.dojo || 'Independent'}`;
     doc.text(dojoText, W / 2, cursorY, { align: 'center' });
     cursorY += 10;
   } else {
     cursorY += 3;
   }
 
-  doc.setTextColor(71, 85, 105);
-  doc.setFont('times', 'normal');
-  doc.setFontSize(11.5);
-  doc.text(
-    `for exemplary martial spirit, discipline, and achieving ${recipient.placeLabel} in`,
-    W / 2,
-    cursorY,
-    { align: 'center' },
-  );
+  if (staffProfile) {
+    doc.setTextColor(71, 85, 105);
+    doc.setFont('times', 'normal');
+    doc.setFontSize(11.5);
+    const wrappedCitation = (doc.splitTextToSize(
+      staffProfile.citationText.trim() ||
+        'in sincere recognition of their valued service and dedication during',
+      215,
+    ) as string[]).slice(0, 2);
+    doc.text(wrappedCitation, W / 2, cursorY, { align: 'center' });
+    const citationStep = wrappedCitation.length > 1 ? 13.5 : 8.5;
 
-  const discLabel = recipient.discipline === 'kata' ? 'Kata' : 'Kumite';
-  doc.setTextColor(...visuals.darkAccentRgb);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text(`${recipient.divisionName}  ·  ${discLabel}`, W / 2, cursorY + 9, {
-    align: 'center',
-  });
+    doc.setTextColor(...visuals.darkAccentRgb);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13.5);
+    const highlightLine =
+      staffProfile.serviceHighlight.trim() ||
+      recipient.divisionName ||
+      settings.tournamentTitle;
+    doc.text(highlightLine, W / 2, cursorY + citationStep, { align: 'center' });
 
-  // Optional Date + Tatami metadata line
-  const metaParts: string[] = [];
-  if (recipient.tatami) metaParts.push(recipient.tatami);
-  if (settings.showDateOnCert && settings.eventDate.trim()) {
-    metaParts.push(settings.eventDate.trim());
-  }
-  if (metaParts.length > 0) {
-    doc.setTextColor(100, 116, 139);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.8);
-    doc.text(metaParts.join('   ·   '), W / 2, cursorY + 16.5, { align: 'center' });
+    const metaParts: string[] = [];
+    if (showDate && settings.eventDate.trim()) {
+      metaParts.push(settings.eventDate.trim());
+    }
+    if (metaParts.length > 0) {
+      doc.setTextColor(100, 116, 139);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.8);
+      doc.text(metaParts.join('   ·   '), W / 2, cursorY + citationStep + 7.5, {
+        align: 'center',
+      });
+    }
+  } else {
+    doc.setTextColor(71, 85, 105);
+    doc.setFont('times', 'normal');
+    doc.setFontSize(11.5);
+    doc.text(
+      `for exemplary martial spirit, discipline, and achieving ${recipient.placeLabel} in`,
+      W / 2,
+      cursorY,
+      { align: 'center' },
+    );
+
+    const discLabel = recipient.discipline === 'kata' ? 'Kata' : 'Kumite';
+    doc.setTextColor(...visuals.darkAccentRgb);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.text(`${recipient.divisionName}  ·  ${discLabel}`, W / 2, cursorY + 9, {
+      align: 'center',
+    });
+
+    // Optional Date + Tatami metadata line
+    const metaParts: string[] = [];
+    if (recipient.tatami) metaParts.push(recipient.tatami);
+    if (showDate && settings.eventDate.trim()) {
+      metaParts.push(settings.eventDate.trim());
+    }
+    if (metaParts.length > 0) {
+      doc.setTextColor(100, 116, 139);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.8);
+      doc.text(metaParts.join('   ·   '), W / 2, cursorY + 16.5, { align: 'center' });
+    }
   }
 
   // 7. Seal + Dynamic Blank Signatures
-  const sigs = settings.signatories.slice(0, 4);
-  const sealInBottomCenter = settings.showSealOnCert && sigs.length <= 2;
+  const sigs = activeSignatories;
+  const sealInBottomCenter = showSeal && sigs.length <= 2;
 
-  if (settings.showSealOnCert) {
+  if (showSeal) {
     if (sigs.length === 0) {
       drawScallopedSeal(
         doc,
@@ -866,6 +1118,67 @@ function drawDesignedCertificatePage(
     visuals.primaryRgb,
     sealInBottomCenter,
   );
+
+  const serialText = recipient.serialNumber?.trim()
+    ? recipient.serialNumber.trim()
+    : settings.showVerificationQr !== false && recipient.athleteName.trim()
+      ? deriveCertificateSerial(recipient)
+      : '';
+
+  if (serialText) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(120, 120, 120);
+    doc.text(`Serial: ${serialText}`, 18, H - 10);
+  }
+
+  if (settings.showVerificationQr !== false && recipient.athleteName.trim()) {
+    const verifyUrl = buildCertificateVerificationUrl(recipient, settings);
+    drawVectorVerificationQr(doc, verifyUrl, W - 36, H - 38.5, 19, visuals.primaryRgb);
+  }
+}
+
+function drawVectorVerificationQr(
+  doc: jsPDF,
+  url: string,
+  x: number,
+  y: number,
+  sizeMm: number,
+  darkRgb: Rgb,
+): void {
+  try {
+    const qr = QRCode.create(url, { errorCorrectionLevel: 'M' });
+    const count = qr.modules.size;
+    const pad = 1.4;
+    // Crisp white backing card
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(214, 206, 188);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(x, y, sizeMm, sizeMm, 0.8, 0.8, 'FD');
+
+    const inner = sizeMm - pad * 2;
+    const cell = inner / count;
+    doc.setFillColor(...darkRgb);
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.modules.get(r, c)) {
+          doc.rect(
+            x + pad + c * cell,
+            y + pad + r * cell,
+            cell + 0.02,
+            cell + 0.02,
+            'F',
+          );
+        }
+      }
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.4);
+    doc.setTextColor(100, 116, 139);
+    doc.text('SCAN TO VERIFY', x + sizeMm / 2, y + sizeMm + 2.6, { align: 'center' });
+  } catch {
+    // skip QR if payload cannot be encoded
+  }
 }
 
 function drawTemplateCertificatePage(
@@ -880,18 +1193,29 @@ function drawTemplateCertificatePage(
   const format = templateImageDataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
   doc.addImage(templateImageDataUrl, format, 0, 0, W, H);
 
+  const isStaff = recipient.recipientType === 'referee' || recipient.recipientType === 'volunteer';
+  const staffProfile = isStaff
+    ? resolveStaffProfile(settings, recipient.recipientType as 'referee' | 'volunteer')
+    : null;
+  const activeFields = staffProfile ? staffProfile.templateFields : settings.templateFields;
+  const activeSigs = (staffProfile ? staffProfile.signatories : settings.signatories).slice(0, 4);
+
   const discLabel = recipient.discipline === 'kata' ? 'Kata' : 'Kumite';
   const values: Record<TemplateFieldKey, string> = {
     tournamentTitle: settings.tournamentTitle,
     athleteName: recipient.athleteName,
-    awardTitle: recipient.placeLabel,
-    divisionName: `${recipient.divisionName} (${discLabel})`,
-    dojo: recipient.dojo || 'Independent',
+    awardTitle: staffProfile
+      ? staffProfile.ribbonTitle || recipient.placeLabel
+      : recipient.placeLabel,
+    divisionName: staffProfile
+      ? staffProfile.serviceHighlight || recipient.divisionName
+      : `${recipient.divisionName} (${discLabel})`,
+    dojo: recipient.dojo || (staffProfile ? settings.organizer : 'Independent'),
     eventDate: settings.eventDate,
   };
 
   (Object.keys(values) as TemplateFieldKey[]).forEach((key) => {
-    const cfg = settings.templateFields[key];
+    const cfg = activeFields[key];
     if (!cfg || !cfg.enabled) return;
 
     const rawText = values[key].trim();
@@ -907,10 +1231,28 @@ function drawTemplateCertificatePage(
     doc.text(text, x, y, { align: cfg.align });
   });
 
-  if (settings.templateFields.signatures.enabled && settings.signatories.length > 0) {
-    const lineY = (settings.templateFields.signatures.yPct / 100) * H;
-    const sigRgb = hexToRgb(settings.templateFields.signatures.color);
-    drawSignatureRow(doc, settings.signatories.slice(0, 4), lineY, sigRgb, sigRgb, false);
+  if (activeFields.signatures.enabled && activeSigs.length > 0) {
+    const lineY = (activeFields.signatures.yPct / 100) * H;
+    const sigRgb = hexToRgb(activeFields.signatures.color);
+    drawSignatureRow(doc, activeSigs, lineY, sigRgb, sigRgb, false);
+  }
+
+  const serialText = recipient.serialNumber?.trim()
+    ? recipient.serialNumber.trim()
+    : settings.showVerificationQr !== false && recipient.athleteName.trim()
+      ? deriveCertificateSerial(recipient)
+      : '';
+
+  if (serialText) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 100, 100);
+    doc.text(`Serial: ${serialText}`, 14, H - 8);
+  }
+
+  if (settings.showVerificationQr !== false && recipient.athleteName.trim()) {
+    const verifyUrl = buildCertificateVerificationUrl(recipient, settings);
+    drawVectorVerificationQr(doc, verifyUrl, W - 32, H - 32, 19, [15, 23, 42]);
   }
 }
 

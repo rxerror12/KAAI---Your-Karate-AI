@@ -9,7 +9,16 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-singlefile",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:unit": "tsx tests/unit.test.ts",
+    "test:regression": "tsx tests/regression.test.ts",
+    "test:evals": "tsx tests/evals.test.ts",
+    "test:smoke": "tsx tests/smoke.test.ts",
+    "test:locks": "tsx tests/lock-guards.test.ts",
+    "test": "npm run test:unit && npm run test:regression && npm run test:evals && npm run test:smoke && npm run test:locks",
+    "db:backup": "tsx scripts/backup-db.ts",
+    "db:verify-restore": "tsx scripts/restore-test.ts",
+    "audit": "npm audit --omit=dev"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -36,12 +45,14 @@
     "better-sqlite3": "^13.1.1"
   },
   "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.0",
+    "eslint": "^10.17.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

@@ -13,7 +13,6 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  Swords,
   Trophy,
   Users,
   Volume2,
@@ -29,8 +28,14 @@ import {
   voteBoutCrowdHype,
   type BoutCrowdHype,
 } from '../utils/crowdHype';
+import { auth, getActiveCloudTournamentId } from '../lib/firebase';
+import {
+  normalizeMatNumber,
+  subscribeActiveMatSession,
+  subscribeFirestoreTournamentLive,
+  type ActiveMatSessionDoc,
+} from '../utils/judgeSync';
 import { loadLocalSnapshot } from '../utils/localDb';
-import { hasActiveBackendServer, resolveApiUrl } from '../utils/serverEndpoint';
 import { getActiveMatNames, loadTatamiConfig } from '../utils/tatamiConfig';
 import {
   calculateMatQueueEtas,
@@ -39,6 +44,8 @@ import {
   type CalculatedBoutEta,
   type TatamiScheduleConfig,
 } from '../utils/tatamiScheduleEta';
+import { resolveWorkspaceUid } from '../utils/workspaceRoles';
+import { KaaiEmblem } from './KaaiLogo';
 
 export function isSpectatorCompanionMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -63,11 +70,20 @@ export function isSpectatorCompanionMode(): boolean {
   return false;
 }
 
-export function getSpectatorCompanionHref(): string {
-  if (typeof window === 'undefined') return '?companion=1#companion=1';
+export function getSpectatorCompanionHref(ownerUid?: string, tournamentId?: string): string {
+  const owner = ownerUid ?? resolveWorkspaceUid(auth.currentUser?.uid);
+  const tourney = tournamentId ?? getActiveCloudTournamentId();
+  if (typeof window === 'undefined') {
+    const qs = new URLSearchParams({ companion: '1' });
+    if (owner) qs.set('owner', owner);
+    if (tourney) qs.set('tournament', tourney);
+    return `?${qs.toString()}#companion=1`;
+  }
   try {
     const url = new URL(window.location.href);
     url.searchParams.set('companion', '1');
+    if (owner) url.searchParams.set('owner', owner);
+    if (tourney) url.searchParams.set('tournament', tourney);
     url.hash = 'companion=1';
     return url.toString();
   } catch {
@@ -91,13 +107,32 @@ export function openSpectatorCompanionWindow(): Window | null {
 
 const TRACKED_STORAGE_KEY = 'kaai_tracked_athletes_v1';
 
+function formatClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export function SpectatorCompanionPage() {
+  const urlParams = useMemo(() => {
+    if (typeof window === 'undefined') return new URLSearchParams();
+    return new URLSearchParams(window.location.search);
+  }, []);
+  const ownerUid = urlParams.get('owner') ?? '';
+  const tournamentId = urlParams.get('tournament') ?? 'default';
+  const hasCloudParams = Boolean(ownerUid && tournamentId);
+
+  const [tournamentName, setTournamentName] = useState<string>('');
+  const [cloudConnected, setCloudConnected] = useState(false);
   const [state, setState] = useState<TournamentState>({
     kataDivisions: [],
     kumiteDivisions: [],
     athletes: [],
     brackets: [],
   });
+  const [liveMatSessions, setLiveMatSessions] = useState<Record<string, ActiveMatSessionDoc | null>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [scheduleConfig, setScheduleConfig] = useState<TatamiScheduleConfig>(() =>
     loadTatamiScheduleConfig(),
   );
@@ -136,38 +171,86 @@ export function SpectatorCompanionPage() {
     return subscribeTatamiSchedule((cfg) => setScheduleConfig(cfg));
   }, []);
 
-  // Fetch state periodically
-  async function refreshData() {
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && hasActiveBackendServer()) {
-      try {
-        const res = await fetch(resolveApiUrl('/api/state'), { cache: 'no-store' });
-        if (res.ok) {
-          const data = (await res.json()) as TournamentState;
-          setState(data);
+  const mats = useMemo(() => {
+    const base = getActiveMatNames(loadTatamiConfig());
+    const fromBrackets = Array.from(
+      new Set(state.brackets.map((b) => b.tatami).filter((t): t is string => Boolean(t && t.trim()))),
+    );
+    const merged = Array.from(new Set([...base, ...fromBrackets]));
+    return merged.length > 0 ? merged : ['Tatami 1', 'Tatami 2', 'Tatami 3', 'Tatami 4'];
+  }, [state.brackets]);
+
+  // Dual data source: live Firestore brackets when ?owner=&tournament= are present, plus local IndexedDB fallback when offline or over quota
+  useEffect(() => {
+    let unsubCloud: (() => void) | null = null;
+    let isCloudActive = false;
+
+    if (hasCloudParams) {
+      unsubCloud = subscribeFirestoreTournamentLive(
+        ownerUid,
+        tournamentId,
+        (snap) => {
+          isCloudActive = true;
+          setTournamentName(snap.tournamentName);
+          setState((prev) => ({
+            ...snap.state,
+            athletes: prev.athletes.length > 0 ? prev.athletes : snap.state.athletes,
+          }));
           setLastRefreshed(new Date().toLocaleTimeString());
-          return;
-        }
-      } catch {
-        // fallback
+        },
+        () => {
+          isCloudActive = false;
+          setCloudConnected(false);
+        },
+        (connected) => {
+          isCloudActive = connected;
+          setCloudConnected(connected);
+        },
+      );
+    }
+
+    async function refreshLocal() {
+      const localSnap = await loadLocalSnapshot();
+      if (!localSnap) return;
+      if (!hasCloudParams || !isCloudActive) {
+        setState(localSnap.state);
+        setLastRefreshed(new Date().toLocaleTimeString());
+      } else if (localSnap.state.athletes.length > 0) {
+        setState((prev) => ({ ...prev, athletes: localSnap.state.athletes }));
       }
     }
-    const localSnap = await loadLocalSnapshot();
-    if (localSnap) {
-      setState(localSnap.state);
-      setLastRefreshed(new Date().toLocaleTimeString());
-    }
-  }
 
-  useEffect(() => {
-    void refreshData();
+    void refreshLocal();
     const interval = window.setInterval(() => {
-      void refreshData();
-    }, 2800);
-    return () => window.clearInterval(interval);
-  }, []);
+      if (!hasCloudParams || !isCloudActive) void refreshLocal();
+    }, 2500);
 
-  const mats = useMemo(() => getActiveMatNames(loadTatamiConfig()), []);
+    return () => {
+      unsubCloud?.();
+      window.clearInterval(interval);
+    };
+  }, [hasCloudParams, ownerUid, tournamentId]);
+
+  // Subscribe to real-time ActiveMatSession per mat for ticking live scoreboard scores & clocks
+  useEffect(() => {
+    const uniqueMatNums = Array.from(new Set(mats.map((m) => normalizeMatNumber(m))));
+    const unsubs = uniqueMatNums.map((matNum) =>
+      subscribeActiveMatSession(ownerUid, tournamentId, matNum, (doc) => {
+        setLiveMatSessions((prev) => ({ ...prev, [matNum]: doc }));
+      }),
+    );
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [mats, ownerUid, tournamentId]);
+
+  // Tick local countdown clock smoothly when any mat clock is running
+  useEffect(() => {
+    const hasRunning = Object.values(liveMatSessions).some((s) => Boolean(s?.isRunning));
+    if (!hasRunning) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [liveMatSessions]);
 
   // Build upcoming bouts per mat
   const matQueues = useMemo(() => {
@@ -219,6 +302,35 @@ export function SpectatorCompanionPage() {
     return map;
   }, [mats, state.brackets, scheduleConfig]);
 
+  // Merge explicitly loaded athletes with athletes extracted from public brackets (for remote cloud QR access)
+  const effectiveAthletes = useMemo<Athlete[]>(() => {
+    if (state.athletes.length > 0) return state.athletes;
+    const byId = new Map<string, Athlete>();
+    for (const br of state.brackets) {
+      for (const round of br.rounds) {
+        for (const bout of round) {
+          for (const side of [bout.aka, bout.ao]) {
+            if (side && side.id && !byId.has(side.id)) {
+              byId.set(side.id, {
+                id: side.id,
+                name: side.name,
+                dob: '',
+                dojo: side.dojo ?? '',
+                gender: 'Male',
+                weight: 0,
+                discipline: br.discipline === 'kata' ? 'Kata' : 'Kumite',
+                kataDivision: br.discipline === 'kata' ? br.divisionName : '',
+                kumiteDivision: br.discipline === 'kumite' ? br.divisionName : '',
+                createdAt: '',
+              });
+            }
+          }
+        }
+      }
+    }
+    return Array.from(byId.values());
+  }, [state.athletes, state.brackets]);
+
   // Tracked athlete alerts calculation
   const trackedAlerts = useMemo(() => {
     if (trackedAthleteIds.length === 0) return [];
@@ -234,7 +346,7 @@ export function SpectatorCompanionPage() {
     }> = [];
 
     const trackedSet = new Set(trackedAthleteIds);
-    const athletesMap = new Map(state.athletes.map((a) => [a.id, a]));
+    const athletesMap = new Map(effectiveAthletes.map((a) => [a.id, a]));
 
     for (const [matName, queueData] of matQueues.entries()) {
       queueData.upcomingBouts.forEach((item, index) => {
@@ -273,7 +385,7 @@ export function SpectatorCompanionPage() {
     }
 
     return alerts;
-  }, [trackedAthleteIds, state.athletes, matQueues]);
+  }, [trackedAthleteIds, effectiveAthletes, matQueues]);
 
   // Audio & Haptic Alerts when an athlete transitions to on deck or on mat
   useEffect(() => {
@@ -342,33 +454,32 @@ export function SpectatorCompanionPage() {
 
   const searchableAthletes = useMemo(() => {
     const q = athleteSearch.trim().toLowerCase();
-    if (!q) return state.athletes.slice(0, 15);
-    return state.athletes
+    if (!q) return effectiveAthletes.slice(0, 15);
+    return effectiveAthletes
       .filter((a) => a.name.toLowerCase().includes(q) || a.dojo.toLowerCase().includes(q))
       .slice(0, 25);
-  }, [state.athletes, athleteSearch]);
+  }, [effectiveAthletes, athleteSearch]);
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col font-sans selection:bg-amber-400 selection:text-slate-950">
+    <div className="min-h-screen bg-[#F7F4ED] text-[#27251F] flex flex-col font-sans selection:bg-[#B9954D] selection:text-white">
       {/* MOBILE HEADER */}
-      <header className="sticky top-0 z-40 bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-800 px-4 py-3">
+      <header className="sticky top-0 z-40 bg-[#FFFDF9]/95 dark:bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#E8E2D8] dark:border-[#22201D] px-4 py-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-amber-400/20 border border-amber-400/50 flex items-center justify-center shrink-0">
-              <Swords className="w-4 h-4 text-amber-400" />
-            </div>
+            <KaaiEmblem className="w-8 h-8 rounded-[8px]" />
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-extrabold tracking-widest uppercase text-amber-400">
+                <span className="text-[10px] font-extrabold tracking-widest uppercase text-[#8A692B] dark:text-[#DFBE76]">
                   Spectator Companion
                 </span>
-                <span className="flex h-2 w-2 relative">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                </span>
+                <span
+                  className={`inline-flex rounded-full h-2 w-2 ${
+                    hasCloudParams ? (cloudConnected ? 'bg-[#32835C]' : 'bg-[#F59E0B]') : 'bg-[#32835C]'
+                  }`}
+                />
               </div>
-              <h1 className="text-sm font-extrabold text-white leading-tight">
-                Live Tournament Ring Radar
+              <h1 className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB] leading-tight">
+                {tournamentName || 'Live Tournament Ring Radar'}
               </h1>
             </div>
           </div>
@@ -377,10 +488,10 @@ export function SpectatorCompanionPage() {
             <button
               type="button"
               onClick={() => setSoundEnabled((v) => !v)}
-              className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
+              className="p-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]"
               title={soundEnabled ? 'Alert chimes on' : 'Alert chimes muted'}
             >
-              {soundEnabled ? <Volume2 className="w-4 h-4 text-amber-400" /> : <BellOff className="w-4 h-4 text-slate-500" />}
+              {soundEnabled ? <Volume2 className="w-4 h-4 text-[#8A692B] dark:text-[#DFBE76]" /> : <BellOff className="w-4 h-4 text-[#A09A90] dark:text-[#787268]" />}
             </button>
 
             <button
@@ -388,8 +499,8 @@ export function SpectatorCompanionPage() {
               onClick={() => setShowAthletePicker(true)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-colors ${
                 trackedAthleteIds.length > 0
-                  ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-md shadow-amber-400/20'
-                  : 'bg-slate-900 text-slate-200 border-slate-700 hover:bg-slate-800'
+                  ? 'bg-[#B9954D] text-white border-[#A7833D] shadow-sm'
+                  : 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] border-[#D8D0C2] dark:border-[#302D28] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18]'
               }`}
             >
               <Users className="w-3.5 h-3.5" />
@@ -403,10 +514,10 @@ export function SpectatorCompanionPage() {
           <button
             type="button"
             onClick={() => setSelectedMat('all')}
-            className={`px-3 py-1 rounded-full font-bold whitespace-nowrap transition-colors border ${
+            className={`px-3 py-1 rounded-lg font-bold whitespace-nowrap transition-colors border ${
               selectedMat === 'all'
-                ? 'bg-white text-slate-950 border-white'
-                : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                ? 'bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] text-white border-[#27251F] dark:border-[#B9954D]'
+                : 'bg-[#FFFFFF] dark:bg-[#161616] text-[#716D65] dark:text-[#A8A298] border-[#E8E2D8] dark:border-[#22201D] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
             }`}
           >
             All Mats ({mats.length})
@@ -416,10 +527,10 @@ export function SpectatorCompanionPage() {
               key={m}
               type="button"
               onClick={() => setSelectedMat(m)}
-              className={`px-3 py-1 rounded-full font-bold whitespace-nowrap transition-colors border ${
+              className={`px-3 py-1 rounded-lg font-bold whitespace-nowrap transition-colors border ${
                 selectedMat === m
-                  ? 'bg-amber-400 text-slate-950 border-amber-300'
-                  : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                  ? 'bg-[#B9954D] text-white border-[#A7833D]'
+                  : 'bg-[#FFFFFF] dark:bg-[#161616] text-[#716D65] dark:text-[#A8A298] border-[#E8E2D8] dark:border-[#22201D] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
               }`}
             >
               {m}
@@ -430,7 +541,7 @@ export function SpectatorCompanionPage() {
 
       {/* ATHLETE ALERT BANNER (CRITICAL REAL-TIME NOTIFICATIONS) */}
       {activeAlerts.length > 0 && (
-        <div className="p-3 space-y-2.5 bg-gradient-to-r from-amber-500/15 via-rose-500/15 to-amber-500/15 border-b border-amber-500/30">
+        <div className="p-3 space-y-2.5 bg-[#F5F0E5] dark:bg-[#1C1810] border-b border-[#B9954D]/40">
           {activeAlerts.map((alert) => {
             const isNow = alert.status === 'now';
             const isDeck = alert.status === 'ondeck';
@@ -438,34 +549,38 @@ export function SpectatorCompanionPage() {
             return (
               <div
                 key={alert.alertKey}
-                className={`p-3.5 rounded-xl border flex items-start justify-between gap-3 shadow-lg ${
+                className={`p-3.5 rounded-xl border flex items-start justify-between gap-3 shadow-sm ${
                   isNow
-                    ? 'bg-rose-950/90 border-rose-500 animate-pulse text-white'
+                    ? 'bg-[#FCEEEC] dark:bg-[#241010] border-[#C83E35] text-[#27251F] dark:text-[#F5F2EB]'
                     : isDeck
-                      ? 'bg-amber-950/90 border-amber-400 text-white'
-                      : 'bg-blue-950/80 border-blue-400 text-white'
+                      ? 'bg-[#FFFDF9] dark:bg-[#111111] border-[#B9954D] text-[#27251F] dark:text-[#F5F2EB]'
+                      : 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#4776AD] text-[#27251F] dark:text-[#F5F2EB]'
                 }`}
               >
                 <div className="flex items-start gap-2.5 min-w-0">
                   <div
-                    className={`p-2 rounded-lg shrink-0 mt-0.5 ${
-                      isNow ? 'bg-rose-600' : isDeck ? 'bg-amber-500 text-slate-950' : 'bg-blue-600'
+                    className={`p-2 rounded-lg shrink-0 mt-0.5 text-white ${
+                      isNow ? 'bg-[#C83E35]' : isDeck ? 'bg-[#B9954D]' : 'bg-[#2861CE]'
                     }`}
                   >
                     <Bell className="w-4 h-4" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono-tabular font-black text-xs uppercase tracking-wider px-2 py-0.5 rounded bg-black/40">
+                      <span
+                        className={`font-mono-tabular font-black text-xs uppercase tracking-wider px-2 py-0.5 rounded text-white ${
+                          isNow ? 'bg-[#C83E35]' : isDeck ? 'bg-[#B9954D]' : 'bg-[#2861CE]'
+                        }`}
+                      >
                         {alert.statusText}
                       </span>
-                      <span className="text-xs font-bold text-amber-300">{alert.tatami}</span>
+                      <span className="text-xs font-bold text-[#8A692B] dark:text-[#DFBE76]">{alert.tatami}</span>
                     </div>
 
-                    <div className="text-base font-extrabold mt-1 truncate">
+                    <div className="text-base font-extrabold text-[#27251F] dark:text-[#F5F2EB] mt-1 truncate">
                       {alert.athlete.name} ({alert.athlete.dojo})
                     </div>
-                    <div className="text-xs text-slate-300 mt-0.5">
+                    <div className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
                       Bout #{alert.bout.number} · {alert.bracket.divisionName} · Est: {alert.eta?.estimatedStartTimeStr ?? 'Imminent'}
                     </div>
                   </div>
@@ -474,7 +589,7 @@ export function SpectatorCompanionPage() {
                 <button
                   type="button"
                   onClick={() => handleDismissAlert(alert.alertKey)}
-                  className="p-1 text-slate-300 hover:text-white rounded"
+                  className="p-1 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] rounded"
                   aria-label="Dismiss alert"
                 >
                   <X className="w-4 h-4" />
@@ -493,30 +608,57 @@ export function SpectatorCompanionPage() {
 
           const nowBout = qData.nowOnMat?.bout;
           const nowBracket = qData.nowOnMat?.bracket;
+          const liveMat = liveMatSessions[normalizeMatNumber(matName)] ?? null;
           const hype = nowBout ? getBoutCrowdHype(nowBout.id) : null;
           const userVotedSide = nowBout ? votedBouts[nowBout.id] : null;
           const breakNotice = scheduleConfig.tatamiBreakNotice[matName];
 
+          const useLiveScores = Boolean(liveMat && (!nowBout || liveMat.boutId === nowBout.id || liveMat.discipline === 'kumite'));
+          const displayAkaName = useLiveScores ? liveMat?.akaName || nowBout?.aka?.name || 'AKA' : nowBout?.aka?.name ?? 'AKA';
+          const displayAoName = useLiveScores ? liveMat?.aoName || nowBout?.ao?.name || 'AO' : nowBout?.ao?.name ?? 'AO';
+          const displayAkaDojo = useLiveScores ? liveMat?.akaDojo || nowBout?.aka?.dojo || '' : nowBout?.aka?.dojo ?? '';
+          const displayAoDojo = useLiveScores ? liveMat?.aoDojo || nowBout?.ao?.dojo || '' : nowBout?.ao?.dojo ?? '';
+          const displayAkaScore = useLiveScores ? (liveMat?.akaScore ?? nowBout?.akaScore ?? 0) : nowBout?.akaScore ?? 0;
+          const displayAoScore = useLiveScores ? (liveMat?.aoScore ?? nowBout?.aoScore ?? 0) : nowBout?.aoScore ?? 0;
+          const liveClockSec = liveMat
+            ? liveMat.isRunning && typeof liveMat.clockEndsAt === 'number'
+              ? Math.max(0, Math.ceil((liveMat.clockEndsAt - nowMs) / 1000))
+              : Math.max(0, liveMat.remainingSeconds ?? 0)
+            : null;
+
           return (
             <section
               key={matName}
-              className="rounded-2xl bg-[#0F172A] border border-slate-800 overflow-hidden shadow-xl"
+              className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] overflow-hidden shadow-[0_1px_3px_rgba(39,37,31,0.04)]"
             >
               {/* MAT CARD HEADER */}
-              <div className="px-4 py-3 bg-[#131D33] border-b border-slate-800 flex items-center justify-between">
+              <div className="px-4 py-3 bg-[#FFFDF9] dark:bg-[#111111] border-b border-[#EEE9E0] dark:border-[#1B1A17] flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-amber-400" />
-                  <h2 className="text-base font-extrabold text-white">{matName}</h2>
+                  <MapPin className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E]" />
+                  <h2 className="text-base font-extrabold text-[#27251F] dark:text-[#F5F2EB]">{matName}</h2>
                 </div>
-                <div className="text-xs font-mono-tabular text-slate-400">
-                  {qData.upcomingBouts.length} bouts queued
+                <div className="flex items-center gap-2">
+                  {liveMat && liveClockSec !== null && liveMat.discipline === 'kumite' && (
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono-tabular text-xs font-black ${
+                        liveMat.isRunning
+                          ? 'bg-[#B9954D] text-[#0A0A0A]'
+                          : 'bg-[#F1EDE4] dark:bg-[#1F1D1A] text-[#716D65] dark:text-[#A8A298]'
+                      }`}
+                    >
+                      {formatClock(liveClockSec)}
+                    </span>
+                  )}
+                  <div className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
+                    {qData.upcomingBouts.length} bouts queued
+                  </div>
                 </div>
               </div>
 
               {/* BREAK/HOLD ANNOUNCEMENT BANNER */}
               {breakNotice && (
-                <div className="px-4 py-2.5 bg-rose-950/60 border-b border-rose-800 flex items-center gap-2 text-xs text-rose-200">
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <div className="px-4 py-2.5 bg-[#FCEEEC] dark:bg-[#241010] border-b border-[#C83E35]/25 flex items-center gap-2 text-xs text-[#C83E35] dark:text-[#F26B61]">
+                  <AlertCircle className="w-4 h-4 text-[#C83E35] dark:text-[#F26B61] shrink-0" />
                   <span className="font-bold">{breakNotice}</span>
                 </div>
               )}
@@ -524,76 +666,80 @@ export function SpectatorCompanionPage() {
               {/* NOW ON MAT */}
               <div className="p-4 space-y-4">
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-extrabold text-[11px] uppercase tracking-wide border border-emerald-500/40">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#EBF5F0] dark:bg-[#0E2118] text-[#296D4C] dark:text-[#5AD197] font-extrabold text-[11px] uppercase tracking-wide border border-[#32835C]/35">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#32835C]" />
                     Now On Mat
                   </span>
-                  {nowBout && (
-                    <span className="text-xs font-mono-tabular font-bold text-slate-400">
+                  {liveMat?.videoReview?.status === 'reviewing' ? (
+                    <span className="px-2 py-0.5 rounded bg-[#F5B800] text-[#0B0E14] text-[10px] font-black uppercase tracking-wider">
+                      VR Review · {liveMat.videoReview.side.toUpperCase()}
+                    </span>
+                  ) : nowBout ? (
+                    <span className="text-xs font-mono-tabular font-bold text-[#716D65] dark:text-[#A8A298]">
                       Bout #{nowBout.number} · {getBoutRoundLabel(nowBout, nowBracket?.rounds.length ?? 1)}
                     </span>
-                  )}
+                  ) : null}
                 </div>
 
-                {nowBout && nowBracket ? (
+                {(nowBout && nowBracket) || useLiveScores ? (
                   <div className="space-y-4">
-                    <div className="text-xs text-slate-400 font-semibold truncate">
-                      {nowBracket.divisionName}
+                    <div className="text-xs text-[#716D65] dark:text-[#A8A298] font-semibold truncate">
+                      {nowBracket?.divisionName || liveMat?.divisionName || ''}
                     </div>
 
                     {/* RED VS BLUE ARENA SCOREBUG */}
                     <div className="grid grid-cols-2 gap-3">
                       {/* AKA */}
-                      <div className="rounded-xl bg-gradient-to-b from-red-950/80 to-red-900/60 border border-red-700/60 p-3 text-center">
-                        <div className="text-[10px] font-extrabold tracking-wider text-red-300 uppercase">
-                          AKA · Red
+                      <div className="rounded-xl bg-[#FCEEEC]/60 dark:bg-[#2A1412] border border-[#C83E35]/35 p-3 text-center">
+                        <div className="text-[10px] font-extrabold tracking-wider text-[#C83E35] dark:text-[#F26B61] uppercase">
+                          AKA · Red {liveMat?.akaSenshu ? '· SENSHU' : ''}
                         </div>
-                        <div className="text-sm font-extrabold text-white mt-1 truncate">
-                          {nowBout.aka?.name ?? 'AKA'}
+                        <div className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB] mt-1 truncate">
+                          {displayAkaName}
                         </div>
-                        <div className="text-[11px] text-red-200/70 truncate">
-                          {nowBout.aka?.dojo}
+                        <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">
+                          {displayAkaDojo}
                         </div>
-                        <div className="text-4xl font-black font-mono-tabular text-white mt-2">
-                          {nowBout.akaScore}
+                        <div className="text-4xl font-black font-mono-tabular text-[#C83E35] dark:text-[#F26B61] mt-2">
+                          {displayAkaScore}
                         </div>
                       </div>
 
                       {/* AO */}
-                      <div className="rounded-xl bg-gradient-to-b from-blue-950/80 to-blue-900/60 border border-blue-700/60 p-3 text-center">
-                        <div className="text-[10px] font-extrabold tracking-wider text-blue-300 uppercase">
-                          AO · Blue
+                      <div className="rounded-xl bg-[#EDF3FC]/60 dark:bg-[#101C30] border border-[#2861CE]/35 p-3 text-center">
+                        <div className="text-[10px] font-extrabold tracking-wider text-[#2861CE] dark:text-[#6CA2FF] uppercase">
+                          AO · Blue {liveMat?.aoSenshu ? '· SENSHU' : ''}
                         </div>
-                        <div className="text-sm font-extrabold text-white mt-1 truncate">
-                          {nowBout.ao?.name ?? 'AO'}
+                        <div className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB] mt-1 truncate">
+                          {displayAoName}
                         </div>
-                        <div className="text-[11px] text-blue-200/70 truncate">
-                          {nowBout.ao?.dojo}
+                        <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">
+                          {displayAoDojo}
                         </div>
-                        <div className="text-4xl font-black font-mono-tabular text-white mt-2">
-                          {nowBout.aoScore}
+                        <div className="text-4xl font-black font-mono-tabular text-[#2861CE] dark:text-[#6CA2FF] mt-2">
+                          {displayAoScore}
                         </div>
                       </div>
                     </div>
 
                     {/* PRE-BOUT / LIVE CROWD HYPE VOTING BAR */}
-                    {hype && (
-                      <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-2">
+                    {hype && nowBout && (
+                      <div className="rounded-xl bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 space-y-2">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-extrabold text-amber-300 flex items-center gap-1">
-                            <Flame className="w-3.5 h-3.5 text-amber-400" />
+                          <span className="font-extrabold text-[#8A692B] dark:text-[#DFBE76] flex items-center gap-1">
+                            <Flame className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
                             Live Crowd Hype Bar
                           </span>
-                          <span className="font-mono-tabular text-[11px] text-slate-400">
+                          <span className="font-mono-tabular text-[11px] text-[#716D65] dark:text-[#A8A298]">
                             {hype.totalVotes} fan votes
                           </span>
                         </div>
 
                         {/* PERCENTAGE BAR */}
-                        <div className="h-4 rounded-full overflow-hidden flex bg-slate-800 p-0.5">
+                        <div className="h-4 rounded-full overflow-hidden flex bg-[#E8E2D8] dark:bg-[#1F1D1A] p-0.5">
                           <div
                             style={{ width: `${hype.akaPercent}%` }}
-                            className="bg-gradient-to-r from-red-600 to-red-500 rounded-l-full transition-all duration-300 flex items-center justify-start pl-2"
+                            className="bg-[#C83E35] rounded-l-full transition-all duration-300 flex items-center justify-start pl-2"
                           >
                             <span className="text-[10px] font-black text-white font-mono-tabular">
                               {hype.akaPercent}%
@@ -601,7 +747,7 @@ export function SpectatorCompanionPage() {
                           </div>
                           <div
                             style={{ width: `${hype.aoPercent}%` }}
-                            className="bg-gradient-to-r from-blue-500 to-blue-600 rounded-r-full transition-all duration-300 flex items-center justify-end pr-2"
+                            className="bg-[#2861CE] rounded-r-full transition-all duration-300 flex items-center justify-end pr-2"
                           >
                             <span className="text-[10px] font-black text-white font-mono-tabular">
                               {hype.aoPercent}%
@@ -615,42 +761,42 @@ export function SpectatorCompanionPage() {
                             type="button"
                             disabled={Boolean(userVotedSide)}
                             onClick={() => handleVote(nowBout.id, 'aka')}
-                            className={`py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                            className={`py-2 rounded-[10px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all ${
                               userVotedSide === 'aka'
-                                ? 'bg-red-600 text-white ring-2 ring-red-400'
-                                : 'bg-red-950/70 hover:bg-red-900/80 text-red-200 border border-red-700/60'
+                                ? 'bg-[#C83E35] text-white ring-2 ring-[#C83E35]/40'
+                                : 'bg-[#FCEEEC] dark:bg-[#241010] hover:bg-[#F9DDD9] dark:hover:bg-[#331616] text-[#C83E35] dark:text-[#F26B61] border border-[#C83E35]/30'
                             }`}
                           >
                             <Flame className="w-3.5 h-3.5" />
-                            {userVotedSide === 'aka' ? 'You Voted AKA! 🔥' : 'Cheer AKA (Red)'}
+                            {userVotedSide === 'aka' ? 'You Voted AKA!' : 'Cheer AKA (Red)'}
                           </button>
 
                           <button
                             type="button"
                             disabled={Boolean(userVotedSide)}
                             onClick={() => handleVote(nowBout.id, 'ao')}
-                            className={`py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                            className={`py-2 rounded-[10px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all ${
                               userVotedSide === 'ao'
-                                ? 'bg-blue-600 text-white ring-2 ring-blue-400'
-                                : 'bg-blue-950/70 hover:bg-blue-900/80 text-blue-200 border border-blue-700/60'
+                                ? 'bg-[#2861CE] text-white ring-2 ring-[#2861CE]/40'
+                                : 'bg-[#EDF3FC] dark:bg-[#0E1A2E] hover:bg-[#DCE7F9] dark:hover:bg-[#152542] text-[#2861CE] dark:text-[#6CA2FF] border border-[#2861CE]/30'
                             }`}
                           >
                             <Zap className="w-3.5 h-3.5" />
-                            {userVotedSide === 'ao' ? 'You Voted AO! ⚡' : 'Cheer AO (Blue)'}
+                            {userVotedSide === 'ao' ? 'You Voted AO!' : 'Cheer AO (Blue)'}
                           </button>
                         </div>
                       </div>
                     )}
                   </div>
                 ) : (
-                  <div className="py-6 text-center text-slate-500 text-xs">
+                  <div className="py-6 text-center text-xs text-[#716D65] dark:text-[#A8A298]">
                     Mat is currently clear or awaiting next bout assignment.
                   </div>
                 )}
 
                 {/* UPCOMING QUEUE WITH LIVE ETAS */}
-                <div className="pt-3 border-t border-slate-800/80 space-y-2">
-                  <div className="text-xs font-bold text-slate-300">Next Bouts (Live Schedule):</div>
+                <div className="pt-3 border-t border-[#EEE9E0] dark:border-[#1B1A17] space-y-2">
+                  <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB]">Next Bouts (Live Schedule):</div>
 
                   {qData.upcomingBouts.slice(1, 5).map(({ bout, bracket }, idx) => {
                     const eta = qData.etas.get(bout.id);
@@ -661,33 +807,33 @@ export function SpectatorCompanionPage() {
                         key={bout.id}
                         className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 ${
                           isNext
-                            ? 'bg-amber-950/30 border-amber-500/40'
-                            : 'bg-slate-900/60 border-slate-800'
+                            ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/45'
+                            : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#E8E2D8] dark:border-[#22201D]'
                         }`}
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular font-extrabold ${
-                                isNext ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-300'
+                                isNext ? 'bg-[#B9954D] text-white' : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298]'
                               }`}
                             >
                               {eta?.queueBadge ?? `Queued #${idx + 2}`}
                             </span>
-                            <span className="text-xs font-bold text-white truncate">
+                            <span className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] truncate">
                               Bout #{bout.number}: {bout.aka?.name} vs {bout.ao?.name}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                          <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate mt-0.5">
                             {bracket.divisionName}
                           </div>
                         </div>
 
                         <div className="text-right shrink-0">
-                          <div className="text-xs font-mono-tabular font-bold text-amber-300">
+                          <div className="text-xs font-mono-tabular font-bold text-[#8A692B] dark:text-[#DFBE76]">
                             {eta?.estimatedStartTimeStr ?? '--:--'}
                           </div>
-                          <div className="text-[10px] text-slate-400">
+                          <div className="text-[10px] text-[#716D65] dark:text-[#A8A298]">
                             {eta?.minutesAway ? `~${eta.minutesAway}m away` : ''}
                           </div>
                         </div>
@@ -704,39 +850,39 @@ export function SpectatorCompanionPage() {
       {/* TRACK ATHLETE PICKER MODAL */}
       {showAthletePicker && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4"
           onClick={() => setShowAthletePicker(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-[#0F172A] border border-slate-700 p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-md rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-5 space-y-4 shadow-[0_24px_60px_rgba(39,37,31,0.16)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+            <div className="flex items-center justify-between pb-2 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
               <div className="flex items-center gap-2">
-                <Users className="w-5 h-5 text-amber-400" />
-                <h3 className="text-base font-extrabold text-white">Track Athletes</h3>
+                <Users className="w-5 h-5 text-[#B9954D] dark:text-[#D9B76E]" />
+                <h3 className="text-base font-extrabold text-[#27251F] dark:text-[#F5F2EB]">Track Athletes</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAthletePicker(false)}
-                className="p-1 text-slate-400 hover:text-white"
+                className="p-1 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#716D65] dark:text-[#A8A298]">
               Select your students or children to receive instant on-screen and vibrating alerts when they are 2 bouts away or fighting on mat.
             </p>
 
             <div className="relative">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#A09A90] dark:text-[#787268] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 placeholder="Search athlete or dojo name..."
                 value={athleteSearch}
                 onChange={(e) => setAthleteSearch(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-amber-400"
+                className="w-full pl-9 pr-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
               />
             </div>
 
@@ -748,22 +894,22 @@ export function SpectatorCompanionPage() {
                     key={a.id}
                     type="button"
                     onClick={() => toggleTrackAthlete(a.id)}
-                    className={`w-full p-2.5 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                    className={`w-full p-2.5 rounded-[10px] border text-left flex items-center justify-between gap-2 transition-colors ${
                       isTracked
-                        ? 'bg-amber-400/15 border-amber-400/50 text-white'
-                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                        ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] text-[#27251F] dark:text-[#F5F2EB]'
+                        : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D8D0C2]'
                     }`}
                   >
                     <div className="min-w-0">
                       <div className="font-bold text-xs truncate">{a.name}</div>
-                      <div className="text-[11px] text-slate-400 truncate">{a.dojo}</div>
+                      <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">{a.dojo}</div>
                     </div>
                     <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                        isTracked ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-400'
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                        isTracked ? 'bg-[#B9954D] text-white' : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298]'
                       }`}
                     >
-                      {isTracked ? 'Tracking ✓' : '+ Track'}
+                      {isTracked ? 'Tracking' : '+ Track'}
                     </span>
                   </button>
                 );
@@ -773,7 +919,7 @@ export function SpectatorCompanionPage() {
             <button
               type="button"
               onClick={() => setShowAthletePicker(false)}
-              className="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs transition-colors"
+              className="w-full py-2.5 rounded-[10px] bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] hover:bg-[#3A372F] dark:hover:bg-[#C9A45A] text-white font-extrabold text-xs transition-colors"
             >
               Done Tracking
             </button>

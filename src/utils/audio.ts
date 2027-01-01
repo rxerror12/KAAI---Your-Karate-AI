@@ -2,9 +2,18 @@ let audioCtx: AudioContext | null = null;
 let cachedVoices: SpeechSynthesisVoice[] = [];
 let voiceListenerBound = false;
 let lastTtsSpeakAt = 0;
+let ttsEchoUntil = 0;
 
 export function getLastTtsSpeakAt(): number {
   return lastTtsSpeakAt;
+}
+
+/**
+ * Bounded echo-suppression flag so Chrome's stuck `speechSynthesis.speaking` bug
+ * can never permanently mute voice commands.
+ */
+export function isTtsEchoWindowActive(): boolean {
+  return Date.now() < ttsEchoUntil;
 }
 
 function refreshVoices(): SpeechSynthesisVoice[] {
@@ -80,6 +89,14 @@ export function playTone(
 export function playAtoshiBarakuBeep(): void {
   playTone(1046.5, 180, 0, 0.3, 'triangle');
   playTone(1318.5, 240, 0.22, 0.32, 'triangle');
+}
+
+/**
+ * Crisp 880Hz-1000Hz double-tone electronic buzzer signaling WKF 2-judge Yame consensus.
+ */
+export function playWkfConsensusYameBeep(): void {
+  playTone(880, 130, 0, 0.32, 'square');
+  playTone(1000, 190, 0.15, 0.34, 'square');
 }
 
 /**
@@ -198,33 +215,48 @@ export function getAvailableVoicesInfo(): {
 }
 
 const JAPANESE_REFEREE_PHRASES: Record<string, { jp: string; phonetic: string }> = {
-  'shobu hajime': { jp: 'しょうぶ、はじめ！', phonetic: 'Shoh-boo, hah-jee-meh!' },
-  'tsuzukete hajime': { jp: 'つづけて、はじめ！', phonetic: 'Tsoo-zoo-keh-teh, hah-jee-meh!' },
-  tsuzukete: { jp: 'つづけて！', phonetic: 'Tsoo-zoo-keh-teh!' },
-  hajime: { jp: 'はじめ！', phonetic: 'Hah-jee-meh!' },
-  yame: { jp: 'やめ！', phonetic: 'Yah-meh!' },
-  'atoshi baraku': { jp: 'あと、しばらく！', phonetic: 'Ah-toh-shee bah-rah-koo!' },
-  'sore made': { jp: 'それまで！', phonetic: 'Soh-reh mah-deh!' },
-  hikiwake: { jp: 'ひきわけ！', phonetic: 'Hee-kee-wah-keh!' },
-  'aka no kachi': { jp: 'あかの、かち！', phonetic: 'Ah-kah noh kah-chee!' },
-  'ao no kachi': { jp: 'あおの、かち！', phonetic: 'Ah-oh noh kah-chee!' },
-  'aka hansoku': { jp: 'あか、はんそく！', phonetic: 'Ah-kah, hahn-soh-koo!' },
-  'ao hansoku': { jp: 'あお、はんそく！', phonetic: 'Ah-oh, hahn-soh-koo!' },
-  'hansoku chui': { jp: 'はんそく、ちゅうい！', phonetic: 'Hahn-soh-koo choo-ee!' },
-  hansoku: { jp: 'はんそく！', phonetic: 'Hahn-soh-koo!' },
-  chui: { jp: 'ちゅうい！', phonetic: 'Choo-ee!' },
-  hantei: { jp: 'はんてい！', phonetic: 'Hahn-tay!' },
-  kiken: { jp: 'きけん！', phonetic: 'Kee-ken!' },
-  shikkaku: { jp: 'しっかく！', phonetic: 'Sheek-kah-koo!' },
-  'aka shikkaku': { jp: 'あか、しっかく！', phonetic: 'Ah-kah, sheek-kah-koo!' },
-  'ao shikkaku': { jp: 'あお、しっかく！', phonetic: 'Ah-oh, sheek-kah-koo!' },
-  senshu: { jp: 'せんしゅ！', phonetic: 'Sen-shoo!' },
-  ippon: { jp: 'いっぽん！', phonetic: 'Eep-pohn!' },
-  'waza-ari': { jp: 'わざあり！', phonetic: 'Wah-zah ah-ree!' },
-  'waza ari': { jp: 'わざあり！', phonetic: 'Wah-zah ah-ree!' },
-  yuko: { jp: 'ゆうこう！', phonetic: 'Yoo-koh!' },
-  'sai-shiai': { jp: 'さいしあい！', phonetic: 'Sai shee-ai!' },
-  'sai shiai': { jp: 'さいしあい！', phonetic: 'Sai shee-ai!' },
+  'shobu hajime': { jp: 'しょうぶはじめ！', phonetic: 'shoboo hajimay!' },
+  'tsuzukete hajime': { jp: 'つづけてはじめ！', phonetic: 'soozooketay hajimay!' },
+  tsuzukete: { jp: 'つづけて！', phonetic: 'soozooketay!' },
+  hajime: { jp: 'はじめ！', phonetic: 'hajimay!' },
+  yame: { jp: 'やめ！', phonetic: 'yahmay!' },
+  'atoshi baraku': { jp: 'あとしばらく！', phonetic: 'atoshi barakoo!' },
+  'sore made': { jp: 'それまで！', phonetic: 'soray maday!' },
+  hikiwake: { jp: 'ひきわけ！', phonetic: 'heekeewahkay!' },
+  'aka no kachi': { jp: 'あかのかち！', phonetic: 'aka no kachi!' },
+  'ao no kachi': { jp: 'あおのかち！', phonetic: 'ao no kachi!' },
+  'aka hansoku': { jp: 'あかはんそく！', phonetic: 'aka hansokoo!' },
+  'ao hansoku': { jp: 'あおはんそく！', phonetic: 'ao hansokoo!' },
+  'aka chui': { jp: 'あかちゅうい！', phonetic: 'aka chooee!' },
+  'ao chui': { jp: 'あおちゅうい！', phonetic: 'ao chooee!' },
+  'hansoku chui': { jp: 'はんそくちゅうい！', phonetic: 'hansokoo chooee!' },
+  hansoku: { jp: 'はんそく！', phonetic: 'hansokoo!' },
+  chui: { jp: 'ちゅうい！', phonetic: 'chooee!' },
+  keikoku: { jp: 'けいこく！', phonetic: 'kaykokoo!' },
+  mubobi: { jp: 'むぼうび！', phonetic: 'moobobi!' },
+  jogai: { jp: 'じょうがい！', phonetic: 'johgai!' },
+  hantei: { jp: 'はんてい！', phonetic: 'hantay!' },
+  kiken: { jp: 'きけん！', phonetic: 'keeken!' },
+  shikkaku: { jp: 'しっかく！', phonetic: 'shikakoo!' },
+  'aka shikkaku': { jp: 'あかしっかく！', phonetic: 'aka shikakoo!' },
+  'ao shikkaku': { jp: 'あおしっかく！', phonetic: 'ao shikakoo!' },
+  senshu: { jp: 'せんしゅ！', phonetic: 'senshoo!' },
+  'aka senshu': { jp: 'あかせんしゅ！', phonetic: 'aka senshoo!' },
+  'ao senshu': { jp: 'あおせんしゅ！', phonetic: 'ao senshoo!' },
+  ippon: { jp: 'いっぽん！', phonetic: 'eepon!' },
+  'aka ippon': { jp: 'あかいっぽん！', phonetic: 'aka eepon!' },
+  'ao ippon': { jp: 'あおいっぽん！', phonetic: 'ao eepon!' },
+  'waza-ari': { jp: 'わざあり！', phonetic: 'wahzah ari!' },
+  'waza ari': { jp: 'わざあり！', phonetic: 'wahzah ari!' },
+  'aka waza-ari': { jp: 'あかわざあり！', phonetic: 'aka wahzah ari!' },
+  'ao waza-ari': { jp: 'あおわざあり！', phonetic: 'ao wahzah ari!' },
+  yuko: { jp: 'ゆうこう！', phonetic: 'yookoh!' },
+  'aka yuko': { jp: 'あかゆうこう！', phonetic: 'aka yookoh!' },
+  'ao yuko': { jp: 'あおゆうこう！', phonetic: 'ao yookoh!' },
+  torimasen: { jp: 'とりません！', phonetic: 'torimasen!' },
+  aiuchi: { jp: 'あいうち！', phonetic: 'ai oochi!' },
+  'sai-shiai': { jp: 'さいしあい！', phonetic: 'sai sheeai!' },
+  'sai shiai': { jp: 'さいしあい！', phonetic: 'sai sheeai!' },
 };
 
 function pickJapaneseVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
@@ -232,17 +264,17 @@ function pickJapaneseVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice
   if (jaVoices.length === 0) return null;
 
   const preferredNames = [
-    'kyoko',
-    'o-ren',
-    'hattori',
-    'nanami',
-    'keita',
-    'haruka',
-    'ichiro',
-    'ayumi',
-    'sayaka',
     'google 日本語',
     'google japanese',
+    'keita',
+    'hattori',
+    'ichiro',
+    'nanami',
+    'kyoko',
+    'o-ren',
+    'haruka',
+    'ayumi',
+    'sayaka',
   ];
 
   const exactJaJp = jaVoices.filter(
@@ -254,6 +286,28 @@ function pickJapaneseVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice
     preferredNames.some((n) => v.name.toLowerCase().includes(n)),
   );
   return named ?? pool[0] ?? null;
+}
+
+export function getJapaneseVoiceInfo(): {
+  hasJapaneseVoice: boolean;
+  voiceLabel: string;
+} {
+  const voices = refreshVoices();
+  const ja = pickJapaneseVoice(voices);
+  if (ja) {
+    return {
+      hasJapaneseVoice: true,
+      voiceLabel: `${ja.name} (${ja.lang})`,
+    };
+  }
+  const fallback =
+    pickIndianVoice(voices) ?? voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+  return {
+    hasJapaneseVoice: false,
+    voiceLabel: fallback
+      ? `${fallback.name} (smooth JP fallback)`
+      : 'Browser Default (smooth JP fallback)',
+  };
 }
 
 function formatRefereeSpeech(
@@ -271,7 +325,7 @@ function formatRefereeSpeech(
 
   let matchedJapanese = false;
   const converted = parts.map((part) => {
-    const key = part.toLowerCase();
+    const key = part.toLowerCase().replace(/\s+/g, ' ');
     const mapped = JAPANESE_REFEREE_PHRASES[key];
     if (mapped) {
       matchedJapanese = true;
@@ -294,15 +348,38 @@ function formatRefereeSpeech(
   };
 }
 
+function isVoiceCommandsEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem('kaai_app_settings_v1');
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as { voiceCommandsEnabled?: boolean };
+    return parsed.voiceCommandsEnabled !== false;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Speaks a referee command via the browser Web Speech API using authentic Japanese pronunciation.
+ * Speaks a WKF referee command via the browser Web Speech API using fast, crisp Japanese pronunciation.
  */
 export function speakRefereeCommand(command: string, enabled: boolean): void {
-  if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+  if (
+    !enabled ||
+    !isVoiceCommandsEnabled() ||
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window)
+  ) {
     return;
   }
   try {
-    window.speechSynthesis.cancel();
+    const synth = window.speechSynthesis;
+    if (synth.paused) {
+      synth.resume();
+    }
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+    }
     const voices = refreshVoices();
     const jaVoice = pickJapaneseVoice(voices);
     const formatted = formatRefereeSpeech(command, Boolean(jaVoice));
@@ -313,27 +390,38 @@ export function speakRefereeCommand(command: string, enabled: boolean): void {
     if (formatted.isJapanese && jaVoice) {
       utterance.voice = jaVoice;
       utterance.lang = 'ja-JP';
-      utterance.rate = 0.96;
+      // Crisp, decisive WKF shushin delivery — one rapid fluid call without dragging
+      utterance.rate = 1.28;
       utterance.pitch = 1.02;
     } else if (formatted.isJapanese) {
       const fallbackVoice =
         pickIndianVoice(voices) ?? voices.find((v) => v.lang.toLowerCase().startsWith('en'));
       if (fallbackVoice) utterance.voice = fallbackVoice;
       utterance.lang = fallbackVoice?.lang || 'en-IN';
-      utterance.rate = 0.92;
+      utterance.rate = 1.22;
       utterance.pitch = 1.0;
     } else {
       const englishVoice =
         pickIndianVoice(voices) ?? voices.find((v) => v.lang.toLowerCase().startsWith('en'));
       if (englishVoice) utterance.voice = englishVoice;
       utterance.lang = englishVoice?.lang || 'en-IN';
-      utterance.rate = 0.96;
+      utterance.rate = 1.15;
       utterance.pitch = 1.0;
     }
 
-    lastTtsSpeakAt = Date.now();
-    window.speechSynthesis.speak(utterance);
+    const now = Date.now();
+    lastTtsSpeakAt = now;
+    const estMs = Math.min(2000, Math.max(450, utterance.text.length * 65 + 250));
+    ttsEchoUntil = now + estMs;
+    utterance.onend = () => {
+      ttsEchoUntil = Math.min(ttsEchoUntil, Date.now() + 220);
+    };
+    utterance.onerror = () => {
+      ttsEchoUntil = 0;
+    };
+    synth.speak(utterance);
   } catch {
+    ttsEchoUntil = 0;
     // Ignore speech synthesis errors in restricted environments
   }
 }
@@ -350,21 +438,24 @@ export function speakIndianCallout(
   }
   try {
     let enabled = true;
+    let voiceCommandsOn = true;
     let defaultRate = 0.92;
     try {
       const raw = window.localStorage.getItem('kaai_app_settings_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as {
+          voiceCommandsEnabled?: boolean;
           voiceCalloutsEnabled?: boolean;
           voiceRate?: number;
         };
+        if (parsed.voiceCommandsEnabled === false) voiceCommandsOn = false;
         if (parsed.voiceCalloutsEnabled === false && !options?.force) enabled = false;
         if (typeof parsed.voiceRate === 'number') defaultRate = parsed.voiceRate;
       }
     } catch {
       // ignore
     }
-    if (!enabled) return false;
+    if (!voiceCommandsOn || !enabled) return false;
 
     if (options?.playChime) {
       playTone(880, 110, 0, 0.16, 'sine');
@@ -387,10 +478,20 @@ export function speakIndianCallout(
       }
     }
 
-    lastTtsSpeakAt = Date.now();
+    const now = Date.now();
+    lastTtsSpeakAt = now;
+    const estMs = Math.min(2800, Math.max(600, text.trim().length * 55 + 300));
+    ttsEchoUntil = now + estMs;
+    utterance.onend = () => {
+      ttsEchoUntil = Math.min(ttsEchoUntil, Date.now() + 220);
+    };
+    utterance.onerror = () => {
+      ttsEchoUntil = 0;
+    };
     window.speechSynthesis.speak(utterance);
     return true;
   } catch {
+    ttsEchoUntil = 0;
     return false;
   }
 }

@@ -1,9 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="96" fill="#0F172A" />
-  <rect x="36" y="36" width="440" height="440" rx="72" fill="#111827" stroke="#1E293B" stroke-width="8" />
-  <path d="M128 212 H384 V252 H128 Z" fill="#DC2626" />
-  <path d="M128 260 H384 V300 H128 Z" fill="#2563EB" />
-  <rect x="216" y="164" width="80" height="184" rx="16" fill="#F8FAFC" />
-  <path d="M236 220 L256 196 L276 220 V292 L256 316 L236 292 Z" fill="#0F172A" />
-  <circle cx="256" cy="256" r="14" fill="#F59E0B" />
+  <defs>
+    <linearGradient id="kaaiGoldMark" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#B9954D" />
+      <stop offset="50%" stop-color="#E6CA88" />
+      <stop offset="100%" stop-color="#C9A45A" />
+    </linearGradient>
+    <linearGradient id="kaaiEnsoDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4A4236" />
+      <stop offset="100%" stop-color="#221E18" />
+    </linearGradient>
+  </defs>
+
+  <!-- Pure Black Emblem Card Base -->
+  <rect width="512" height="512" rx="108" fill="#000000" />
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="#080808" stroke="#26221C" stroke-width="10" />
+
+  <!-- Zen Enso Brush Ring -->
+  <path
+    d="M170 118 A176 176 0 1 1 164 388"
+    fill="none"
+    stroke="url(#kaaiEnsoDark)"
+    stroke-width="26"
+    stroke-linecap="round"
+  />
+  <path
+    d="M204 102 A186 186 0 0 1 428 290"
+    fill="none"
+    stroke="#6E5D41"
+    stroke-width="8"
+    stroke-linecap="round"
+    opacity="0.45"
+  />
+
+  <!-- Sliced K Upper Segment -->
+  <path d="M148 148 H208 V246 L296 148 H364 L222 280 L148 318 Z" fill="url(#kaaiGoldMark)" />
+
+  <!-- Sliced K Lower Stem & Diagonal Leg -->
+  <path d="M148 338 L208 306 V364 H148 Z" fill="url(#kaaiGoldMark)" />
+  <path d="M236 290 L282 264 L364 364 H296 Z" fill="url(#kaaiGoldMark)" />
+
+  <!-- Sweeping Champagne Gold Arc -->
+  <path
+    d="M84 368 Q232 230 426 206 Q244 252 134 342 Z"
+    fill="#F2DCA6"
+  />
 </svg>

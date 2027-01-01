@@ -1,13 +1,11 @@
-import { initializeApp } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   type Auth,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth as sharedFirebaseAuth } from '../lib/firebase';
 import type { TournamentState } from '../types';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
@@ -17,8 +15,7 @@ let cachedProvider: GoogleAuthProvider | null = null;
 
 function getDriveAuth(): { auth: Auth; provider: GoogleAuthProvider } {
   if (!cachedAuth || !cachedProvider) {
-    const app = initializeApp(firebaseConfig);
-    cachedAuth = getAuth(app);
+    cachedAuth = sharedFirebaseAuth;
     cachedProvider = new GoogleAuthProvider();
     for (const scope of SCOPES) {
       cachedProvider.addScope(scope);

@@ -1,0 +1,251 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user workspace profile (owner-only).",
+      "type": "object",
+      "properties": {
+        "displayIdentifier": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 254,
+          "description": "Original email or phone number entered by the user (never @phone.kaai.local)."
+        },
+        "suspended": {
+          "type": "boolean",
+          "description": "When true, account access is suspended by a KAAI operator."
+        },
+        "operatorNote": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional moderation note maintained by KAAI operators."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["displayIdentifier", "updatedAt"]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Per-user cloud tournament document with settings and freeze lock state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "kataScoringType": {
+          "type": "string",
+          "enum": ["pool_top4", "points_1v1", "flags_1v1"]
+        },
+        "repechageEnabled": { "type": "boolean" },
+        "isFrozen": { "type": "boolean" },
+        "frozenAt": { "type": "string", "maxLength": 40 },
+        "ageCutoffDate": { "type": "string", "maxLength": 20 },
+        "divisionCount": { "type": "number" },
+        "athleteCount": { "type": "number" },
+        "bracketCount": { "type": "number" },
+        "initialized": { "type": "boolean" },
+        "lastUpdated": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "kataScoringType", "repechageEnabled", "isFrozen", "updatedAt"]
+    },
+    "DivisionRecord": {
+      "title": "DivisionRecord",
+      "description": "Kata or Kumite division definition under a tournament.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "discipline": { "type": "string", "enum": ["kata", "kumite"] },
+        "name": { "type": "string", "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["Male", "Female"] },
+        "minAge": { "type": "number" },
+        "maxAge": { "type": "number" },
+        "maxWeight": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "discipline", "name", "gender"]
+    },
+    "AthleteRecord": {
+      "title": "AthleteRecord",
+      "description": "Athlete registration record under a tournament.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "dob": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "enum": ["Male", "Female"] },
+        "weight": { "type": "number" },
+        "dojo": { "type": "string", "maxLength": 120 },
+        "discipline": { "type": "string", "enum": ["Kata", "Kumite", "Both"] },
+        "kataDivision": { "type": "string", "maxLength": 120 },
+        "kumiteDivision": { "type": "string", "maxLength": 120 },
+        "checkedIn": { "type": "boolean" },
+        "district": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 100 },
+        "isTeam": { "type": "boolean" }
+      },
+      "required": ["id", "name", "gender", "weight", "dojo", "discipline"]
+    },
+    "BracketRecord": {
+      "title": "BracketRecord",
+      "description": "Flat bracket document with 1D bouts list and kataPoolScores map (no nested arrays).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "discipline": { "type": "string", "enum": ["kata", "kumite"] },
+        "divisionName": { "type": "string", "maxLength": 120 },
+        "athleteCount": { "type": "number" },
+        "boutCount": { "type": "number" },
+        "kataMode": { "type": "string", "enum": ["pool", "points", "flags"] },
+        "repechageEnabled": { "type": "boolean" },
+        "tatami": { "type": "string", "maxLength": 60 },
+        "bouts": { "type": "array" },
+        "kataPoolScores": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "discipline", "divisionName", "bouts"]
+    },
+    "FrozenSnapshot": {
+      "title": "FrozenSnapshot",
+      "description": "Read-only final frozen tournament snapshot saved at snapshots/final.",
+      "type": "object",
+      "properties": {
+        "isFrozen": { "type": "boolean" },
+        "frozenAt": { "type": "string", "maxLength": 40 },
+        "divisionCount": { "type": "number" },
+        "athleteCount": { "type": "number" },
+        "bracketCount": { "type": "number" },
+        "podiums": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["isFrozen", "frozenAt", "updatedAt"]
+    },
+    "ActiveMatSession": {
+      "title": "ActiveMatSession",
+      "description": "Live active bout, kata competitor, or master program switcher state per tatami mat (plus activeMatSessions/program) synced by the operator.",
+      "type": "object",
+      "properties": {
+        "discipline": { "type": "string", "enum": ["kata", "kumite"] },
+        "mode": { "type": "string", "enum": ["pool_top4", "1v1_points", "1v1_flags", "kumite"] },
+        "divisionId": { "type": "string", "maxLength": 128 },
+        "divisionName": { "type": "string", "maxLength": 120 },
+        "boutId": { "type": ["string", "null"], "maxLength": 128 },
+        "competitorId": { "type": ["string", "null"], "maxLength": 128 },
+        "competitorName": { "type": "string", "maxLength": 120 },
+        "dojo": { "type": "string", "maxLength": 120 },
+        "akaName": { "type": "string", "maxLength": 120 },
+        "aoName": { "type": "string", "maxLength": 120 },
+        "akaRecord": { "type": "string", "maxLength": 40 },
+        "aoRecord": { "type": "string", "maxLength": 40 },
+        "roundLabel": { "type": "string", "maxLength": 60 },
+        "round": { "type": ["number", "string"] },
+        "matNumber": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["scoring", "locked"] },
+        "programTargetMat": { "type": "string", "maxLength": 60 },
+        "showStreamQr": { "type": "boolean" },
+        "walkout": { "type": ["object", "null"] },
+        "videoReview": { "type": ["object", "null"] },
+        "twoSecondSyncRuleEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["discipline", "mode", "matNumber", "status", "updatedAt"]
+    },
+    "JudgeScore": {
+      "title": "JudgeScore",
+      "description": "Live per-judge submission stored separately at mat_{matNumber}_judge_{judgeId} to prevent concurrent overwrites.",
+      "type": "object",
+      "properties": {
+        "judgeId": { "type": "number" },
+        "discipline": { "type": "string", "enum": ["kata", "kumite"] },
+        "competitorId": { "type": ["string", "null"], "maxLength": 128 },
+        "score": { "type": ["number", "null"] },
+        "flag": { "type": ["string", "null"], "enum": ["aka", "ao", null] },
+        "call": { "type": ["string", "null"], "maxLength": 40 },
+        "callType": { "type": ["string", "null"], "enum": ["points", "penalty", "hantei", "flag", null] },
+        "matNumber": { "type": "string", "maxLength": 60 },
+        "boutOrDivisionId": { "type": "string", "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["kata_pool", "kata_points", "kata_flags", "kumite", "hantei"] },
+        "side": { "type": ["string", "null"], "enum": ["aka", "ao", null] },
+        "points": { "type": ["number", "null"] },
+        "hantei": { "type": ["string", "null"], "enum": ["aka", "ao", null] },
+        "submittedAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["judgeId", "matNumber", "updatedAt"]
+    },
+    "OperatorRecord": {
+      "title": "OperatorRecord",
+      "description": "Official KAAI app operator/moderator/developer role record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "moderator", "dev"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["role", "active"]
+    },
+    "OperatorAuditLog": {
+      "title": "OperatorAuditLog",
+      "description": "Append-only audit trail recording every operator/moderator action.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "actorRole": { "type": "string", "enum": ["super_admin", "moderator", "dev"] },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetTournamentId": { "type": "string", "maxLength": 128 },
+        "detail": { "type": "string", "maxLength": 300 },
+        "timestamp": { "type": "number" }
+      },
+      "required": ["actorUid", "action", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private organizer profile storing displayIdentifier."
+    },
+    "/users/{uid}/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/Tournament" },
+      "description": "User's cloud tournament metadata, scoring settings, and freeze status."
+    },
+    "/users/{uid}/tournaments/{tournamentId}/divisions/{divisionId}": {
+      "schema": { "$ref": "#/entities/DivisionRecord" },
+      "description": "Divisions subcollection."
+    },
+    "/users/{uid}/tournaments/{tournamentId}/athletes/{athleteId}": {
+      "schema": { "$ref": "#/entities/AthleteRecord" },
+      "description": "Athletes subcollection."
+    },
+    "/users/{uid}/tournaments/{tournamentId}/brackets/{bracketId}": {
+      "schema": { "$ref": "#/entities/BracketRecord" },
+      "description": "Brackets subcollection containing flat bouts and kataPoolScores."
+    },
+    "/users/{uid}/tournaments/{tournamentId}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/FrozenSnapshot" },
+      "description": "Frozen final scoresheet snapshots (snapshots/final)."
+    },
+    "/users/{uid}/tournaments/{tournamentId}/activeMatSessions/{matDoc}": {
+      "schema": { "$ref": "#/entities/ActiveMatSession" },
+      "description": "Live active competitor/bout session per tatami mat (mat_{matNumber})."
+    },
+    "/users/{uid}/tournaments/{tournamentId}/judgeScores/{scoreId}": {
+      "schema": { "$ref": "#/entities/JudgeScore" },
+      "description": "Per-judge live scores/flags/calls (mat_{matNumber}_judge_{judgeId}) written over the internet."
+    },
+    "/operators/{uid}": {
+      "schema": { "$ref": "#/entities/OperatorRecord" },
+      "description": "Official KAAI app operator/moderator/dev allowlist keyed by Firebase Auth UID."
+    },
+    "/operatorAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/OperatorAuditLog" },
+      "description": "Immutable append-only audit log for operator actions."
+    }
+  }
+}

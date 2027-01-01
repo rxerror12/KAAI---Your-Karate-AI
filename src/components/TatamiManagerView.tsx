@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Smartphone,
   Swords,
+  Tv,
   Volume2,
   X,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import {
   speakIndianCallout,
 } from '../utils/audio';
 import { loadLocalSnapshot } from '../utils/localDb';
+import { KaaiEmblem } from './KaaiLogo';
 import {
   clampTatamiCount,
   getActiveMatNames,
@@ -40,10 +42,10 @@ import {
   subscribeTatamiSchedule,
   type TatamiScheduleConfig,
 } from '../utils/tatamiScheduleEta';
+import { buildDirectorUrl } from './DirectorSwitcherPage';
 import { SpectatorCompanionQrModal } from './SpectatorCompanionQrModal';
 import { TatamiScheduleEtaModal } from './TatamiScheduleEtaModal';
 import { loadAppSettings, subscribeAppSettings, type AppSettings } from '../utils/appSettings';
-import { hasActiveBackendServer, resolveApiUrl } from '../utils/serverEndpoint';
 
 export function isTatamiLobbyMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -181,10 +183,13 @@ interface TatamiManagerViewProps {
   brackets: Bracket[];
   athletes: Athlete[];
   ageCutoffDate?: string;
+  assignedTatami?: string | null;
+  canManageMatLayout?: boolean;
   onSetAgeCutoffDate?: (cutoffDate: string) => Promise<void>;
   onSetBracketTatami: (bracketId: string, tatami: string | null) => Promise<void>;
   onOpenBout: (boutId: string) => void;
   onOpenKataPool: (bracketId: string, athleteId?: string) => void;
+  onOpenObsOverlay?: (tatami?: string) => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -192,10 +197,13 @@ export function TatamiManagerView({
   brackets,
   athletes,
   ageCutoffDate,
+  assignedTatami = null,
+  canManageMatLayout = true,
   onSetAgeCutoffDate,
   onSetBracketTatami,
   onOpenBout,
   onOpenKataPool,
+  onOpenObsOverlay,
   onNotify,
 }: TatamiManagerViewProps) {
   const [tatamiConfig, setTatamiConfig] = useState<TatamiConfig>(() => loadTatamiConfig());
@@ -226,7 +234,13 @@ export function TatamiManagerView({
     }
   }, [ageCutoffDate]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const mats = useMemo(() => getActiveMatNames(tatamiConfig), [tatamiConfig]);
+  const allMats = useMemo(() => getActiveMatNames(tatamiConfig), [tatamiConfig]);
+  const mats = useMemo(() => {
+    if (!assignedTatami) return allMats;
+    const match = allMats.find((m) => m.toLowerCase() === assignedTatami.toLowerCase());
+    return [match ?? assignedTatami];
+  }, [allMats, assignedTatami]);
+  const canEditLayout = canManageMatLayout && !assignedTatami;
 
   function handleSetActiveTatamiCount(nextCount: number) {
     const clamped = clampTatamiCount(nextCount);
@@ -322,27 +336,27 @@ export function TatamiManagerView({
       {/* HEADER */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
+          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[#27251F] dark:text-[#F5F2EB] font-display">
             Multi-Tatami Mat Manager
           </h1>
-          <p className="text-sm text-slate-400 mt-1">
+          <p className="text-sm text-[#716D65] dark:text-[#A8A298] mt-1">
             Assign Kata and Kumite divisions to competition mats, track Now On Mat &amp; On Deck queues, and announce athletes with Indian pronunciation.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-1.5">
-            <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-            Voice: <span className="font-bold text-white">{voiceInfo.voiceLabel}</span>
+          <div className="px-3 py-1.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] text-[11px] text-[#716D65] dark:text-[#A8A298] flex items-center gap-1.5 shadow-[0_1px_2px_rgba(39,37,31,0.03)]">
+            <Volume2 className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
+            Voice: <span className="font-bold text-[#27251F] dark:text-[#F5F2EB]">{voiceInfo.voiceLabel}</span>
           </div>
 
-          {brackets.length > 0 && (
+          {canEditLayout && brackets.length > 0 && (
             <button
               type="button"
               onClick={() => void handleAutoDistribute()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
             >
-              <LayoutGrid className="w-3.5 h-3.5 text-emerald-400" />
+              <LayoutGrid className="w-3.5 h-3.5 text-[#32835C] dark:text-[#4BC489]" />
               Auto-Distribute Brackets
             </button>
           )}
@@ -353,9 +367,9 @@ export function TatamiManagerView({
               setSelectedScheduleMat(mats[0] || 'Tatami 1');
               setScheduleModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
           >
-            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            <Clock className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
             Schedule &amp; ETA Controls
           </button>
 
@@ -363,17 +377,39 @@ export function TatamiManagerView({
             <button
               type="button"
               onClick={() => setCompanionQrOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-200 bg-amber-950/50 hover:bg-amber-900/50 border border-amber-700/60 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#8A692B] dark:text-[#DFBE76] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#B9954D]/45 rounded-[10px] transition-colors"
             >
-              <Smartphone className="w-3.5 h-3.5 text-amber-400" />
+              <Smartphone className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
               Athlete Companion QR
             </button>
           )}
 
+          {onOpenObsOverlay && (
+            <button
+              type="button"
+              onClick={() => onOpenObsOverlay(mats[0])}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#8A692B] dark:text-[#DFBE76] bg-[#FFFDF9] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#1E1C18] border border-[#B9954D]/45 rounded-[10px] transition-colors"
+            >
+              <Tv className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
+              OBS Overlay
+            </button>
+          )}
+
+          <a
+            href={buildDirectorUrl()}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#F5B800] bg-[#0B0E14] hover:bg-[#161B26] border border-[#D4AF37]/60 rounded-[10px] transition-colors"
+          >
+            <Tv className="w-3.5 h-3.5" />
+            OBS Director Wall
+            <ExternalLink className="w-3 h-3" />
+          </a>
+
           <button
             type="button"
             onClick={() => openTatamiLobbyWindow()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F5F0E5] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors"
           >
             <Monitor className="w-3.5 h-3.5" />
             Open Lobby TV Board
@@ -382,26 +418,35 @@ export function TatamiManagerView({
         </div>
       </div>
 
+      {assignedTatami && (
+        <div className="rounded-[12px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/40 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-[#8A692B] dark:text-[#F5DE8C]">
+          <span>
+            Mat Lock Active: Showing only <strong>{mats[0]}</strong> assigned to your login.
+          </span>
+        </div>
+      )}
+
       {/* ACTIVE TATAMI COUNT & CUSTOM MAT CONFIGURATION */}
-      <div className="rounded-xl bg-[#111827] border border-slate-800 p-4 space-y-4">
+      {canEditLayout && (
+      <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-5 space-y-4 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
             <div>
-              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB]">
                 Active Tatamis
               </div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                 Choose how many numbered competition mats are running ({MIN_TATAMI_COUNT}–{MAX_TATAMI_COUNT})
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-700 rounded-lg p-1">
+            <div className="flex items-center gap-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] p-1">
               <button
                 type="button"
                 aria-label="Decrease active tatamis"
                 disabled={tatamiConfig.activeCount <= MIN_TATAMI_COUNT}
                 onClick={() => handleSetActiveTatamiCount(tatamiConfig.activeCount - 1)}
-                className="w-7 h-7 rounded flex items-center justify-center bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200"
+                className="w-7 h-7 rounded-lg flex items-center justify-center bg-[#F1EDE4] dark:bg-[#0A0A0A] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] disabled:opacity-40 text-[#27251F] dark:text-[#F5F2EB]"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
@@ -412,14 +457,14 @@ export function TatamiManagerView({
                 max={MAX_TATAMI_COUNT}
                 value={tatamiConfig.activeCount}
                 onChange={(e) => handleSetActiveTatamiCount(Number(e.target.value))}
-                className="w-12 text-center text-sm font-extrabold font-mono-tabular bg-transparent text-amber-300 focus:outline-none"
+                className="w-12 text-center text-sm font-extrabold font-mono-tabular bg-transparent text-[#8A692B] dark:text-[#DFBE76] focus:outline-none"
               />
               <button
                 type="button"
                 aria-label="Increase active tatamis"
                 disabled={tatamiConfig.activeCount >= MAX_TATAMI_COUNT}
                 onClick={() => handleSetActiveTatamiCount(tatamiConfig.activeCount + 1)}
-                className="w-7 h-7 rounded flex items-center justify-center bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200"
+                className="w-7 h-7 rounded-lg flex items-center justify-center bg-[#F1EDE4] dark:bg-[#0A0A0A] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] disabled:opacity-40 text-[#27251F] dark:text-[#F5F2EB]"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
@@ -431,10 +476,10 @@ export function TatamiManagerView({
                   key={n}
                   type="button"
                   onClick={() => handleSetActiveTatamiCount(n)}
-                  className={`w-7 h-7 rounded-md text-xs font-extrabold font-mono-tabular border transition-colors ${
+                  className={`w-7 h-7 rounded-lg text-xs font-extrabold font-mono-tabular border transition-colors ${
                     tatamiConfig.activeCount === n
-                      ? 'bg-amber-400 border-amber-400 text-slate-950'
-                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      ? 'bg-[#B9954D] border-[#B9954D] text-white'
+                      : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] hover:border-[#B9954D] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                   }`}
                 >
                   {n}
@@ -449,11 +494,11 @@ export function TatamiManagerView({
               value={newMatName}
               onChange={(e) => setNewMatName(e.target.value)}
               placeholder="Custom mat (e.g. Center Ring)"
-              className="px-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+              className="px-3 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F5F0E5] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Custom Mat
@@ -461,19 +506,19 @@ export function TatamiManagerView({
           </form>
         </div>
 
-        <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-4">
+        <div className="pt-3 border-t border-[#EEE9E0] dark:border-[#1B1A17] flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
-              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB]">
                 Tournament Age Cut-Off Date (Mandatory · Synced with Divisions)
               </div>
               {savingCutoff && (
-                <span className="text-[11px] font-semibold text-amber-300">
+                <span className="text-[11px] font-semibold text-[#8A692B] dark:text-[#DFBE76]">
                   Recalculating divisions...
                 </span>
               )}
             </div>
-            <div className="text-[11px] text-slate-400">
+            <div className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
               Athletes&apos; ages for registration &amp; category allocation are calculated as of this date
             </div>
           </div>
@@ -510,19 +555,19 @@ export function TatamiManagerView({
                   onNotify(`Age cut-off date set to ${nextVal}.`, 'info');
                 }
               }}
-              className="px-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-amber-300 font-mono-tabular font-bold focus:outline-none focus:border-amber-400"
+              className="px-3 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#8A692B] dark:text-[#DFBE76] font-mono-tabular font-bold focus:outline-none focus:border-[#B9954D]"
             />
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap text-xs pt-2 border-t border-slate-800/80">
-          <span className="font-bold text-slate-400">Running Now ({mats.length}):</span>
+        <div className="flex items-center gap-2 flex-wrap text-xs pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
+          <span className="font-bold text-[#716D65] dark:text-[#A8A298]">Running Now ({mats.length}):</span>
           {mats.map((m) => {
             const isCustom = tatamiConfig.customMats.includes(m);
             return (
               <span
                 key={m}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 font-bold text-amber-300"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/35 font-bold text-[#8A692B] dark:text-[#DFBE76]"
               >
                 {m}
                 {isCustom && (
@@ -530,7 +575,7 @@ export function TatamiManagerView({
                     type="button"
                     onClick={() => handleRemoveCustomMat(m)}
                     title={`Remove ${m}`}
-                    className="text-slate-400 hover:text-rose-400"
+                    className="text-[#A09A90] dark:text-[#787268] hover:text-[#C83E35]"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -540,9 +585,10 @@ export function TatamiManagerView({
           })}
         </div>
       </div>
+      )}
 
       {/* TATAMI CARDS GRID */}
-      <div className="grid lg:grid-cols-2 gap-6">
+      <div className={`grid gap-6 ${mats.length === 1 ? 'grid-cols-1' : 'lg:grid-cols-2'}`}>
         {mats.map((matName) => {
           const { assignedBrackets, nowOnMat, onDeck, upcomingBouts } = buildMatQueues(
             brackets,
@@ -553,17 +599,17 @@ export function TatamiManagerView({
           return (
             <section
               key={matName}
-              className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden flex flex-col"
+              className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(39,37,31,0.04)]"
             >
               {/* MAT HEADER */}
-              <div className="px-5 py-4 bg-[#0F172A] border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="px-5 py-4 bg-[#F1EDE4] dark:bg-[#0A0A0A] border-b border-[#E8E2D8] dark:border-[#22201D] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-amber-400/15 border border-amber-400/40 flex items-center justify-center">
-                    <MapPin className="w-4 h-4 text-amber-400" />
+                  <div className="w-8 h-8 rounded-lg bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/40 flex items-center justify-center">
+                    <MapPin className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E]" />
                   </div>
                   <div>
-                    <h2 className="text-base font-extrabold text-white">{matName}</h2>
-                    <p className="text-[11px] text-slate-400 font-mono-tabular">
+                    <h2 className="text-base font-extrabold text-[#27251F] dark:text-[#F5F2EB]">{matName}</h2>
+                    <p className="text-[11px] text-[#716D65] dark:text-[#A8A298] font-mono-tabular">
                       {assignedBrackets.length} divisions · {upcomingBouts.length} pending 1v1 bouts
                     </p>
                   </div>
@@ -576,7 +622,7 @@ export function TatamiManagerView({
                       setSelectedScheduleMat(matName);
                       setScheduleModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-300 transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-semibold text-[#8A692B] dark:text-[#DFBE76] transition-colors"
                   >
                     <Clock className="w-3 h-3" />
                     Pacing &amp; ETA
@@ -585,21 +631,21 @@ export function TatamiManagerView({
               </div>
 
               {scheduleConfig.tatamiBreakNotice[matName]?.trim() && (
-                <div className="px-5 py-2 bg-rose-950/60 border-b border-rose-800 flex items-center gap-2 text-xs text-rose-200">
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <div className="px-5 py-2 bg-[#FCEEEC] dark:bg-[#241010] border-b border-[#C83E35]/30 flex items-center gap-2 text-xs text-[#C83E35] dark:text-[#F26B61]">
+                  <AlertCircle className="w-3.5 h-3.5 text-[#C83E35] dark:text-[#F26B61] shrink-0" />
                   <span className="font-bold">{scheduleConfig.tatamiBreakNotice[matName]}</span>
                 </div>
               )}
 
               <div className="p-5 space-y-4 flex-1">
                 {/* NOW ON MAT */}
-                <div className="rounded-xl bg-slate-950/90 border border-emerald-700/50 p-4 space-y-3">
+                <div className="rounded-xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#32835C]/35 p-4 space-y-3 shadow-[0_1px_2px_rgba(39,37,31,0.03)]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-extrabold uppercase tracking-wider">
+                    <span className="px-2 py-0.5 rounded-lg bg-[#EBF5F0] dark:bg-[#0E2118] border border-[#32835C]/35 text-[#296D4C] dark:text-[#5AD197] text-[10px] font-extrabold uppercase tracking-wider">
                       Now On Mat
                     </span>
                     {nowOnMat && (
-                      <span className="text-[11px] font-semibold text-slate-400 truncate">
+                      <span className="text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] truncate">
                         {nowOnMat.bracket.divisionName}
                       </span>
                     )}
@@ -609,30 +655,30 @@ export function TatamiManagerView({
                     nowOnMat.kind === 'bout' && nowOnMat.bout ? (
                       <div className="space-y-3">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="text-sm font-extrabold text-white">
+                          <div className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                             Bout #{nowOnMat.bout.number}{' '}
-                            <span className="text-xs font-normal text-slate-400">
+                            <span className="text-xs font-normal text-[#716D65] dark:text-[#A8A298]">
                               · {nowOnMat.roundLabel}
                             </span>
                           </div>
                         </div>
 
                         <div className="grid grid-cols-2 gap-2 text-xs">
-                          <div className="rounded-lg bg-red-950/50 border border-red-800/60 px-3 py-2">
-                            <div className="text-[10px] font-bold text-red-300">AKA · RED</div>
-                            <div className="font-extrabold text-white truncate mt-0.5">
+                          <div className="rounded-lg bg-[#FCEEEC] dark:bg-[#241010] border border-[#C83E35]/35 px-3 py-2">
+                            <div className="text-[10px] font-bold text-[#C83E35] dark:text-[#F26B61]">AKA · RED</div>
+                            <div className="font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate mt-0.5">
                               {nowOnMat.bout.aka?.name}
                             </div>
-                            <div className="text-[11px] text-red-200/70 truncate">
+                            <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">
                               {nowOnMat.bout.aka?.dojo}
                             </div>
                           </div>
-                          <div className="rounded-lg bg-blue-950/50 border border-blue-800/60 px-3 py-2">
-                            <div className="text-[10px] font-bold text-blue-300">AO · BLUE</div>
-                            <div className="font-extrabold text-white truncate mt-0.5">
+                          <div className="rounded-lg bg-[#EDF3FC] dark:bg-[#0E1A2E] border border-[#2861CE]/35 px-3 py-2">
+                            <div className="text-[10px] font-bold text-[#2861CE] dark:text-[#6CA2FF]">AO · BLUE</div>
+                            <div className="font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate mt-0.5">
                               {nowOnMat.bout.ao?.name}
                             </div>
-                            <div className="text-[11px] text-blue-200/70 truncate">
+                            <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">
                               {nowOnMat.bout.ao?.dojo}
                             </div>
                           </div>
@@ -642,7 +688,7 @@ export function TatamiManagerView({
                           <button
                             type="button"
                             onClick={() => handleCallOutMatItem(matName, nowOnMat)}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition-colors"
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-[10px] bg-[#B9954D] hover:bg-[#A7833D] text-white text-xs font-bold transition-colors"
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                             Call Out Players (IN)
@@ -650,7 +696,7 @@ export function TatamiManagerView({
                           <button
                             type="button"
                             onClick={() => onOpenBout(nowOnMat.bout!.id)}
-                            className="inline-flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors"
+                            className="inline-flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F5F0E5] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] text-[#27251F] dark:text-[#E5E7EB] text-xs font-semibold transition-colors"
                           >
                             <Play className="w-3.5 h-3.5" />
                             Launch Scorer
@@ -660,19 +706,19 @@ export function TatamiManagerView({
                     ) : (
                       <div className="space-y-3">
                         <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
+                          <span className="font-extrabold text-[#8A692B] dark:text-[#DFBE76] flex items-center gap-1.5">
                             <Medal className="w-4 h-4" />
                             Kata Pool · Next Competitor
                           </span>
-                          <span className="font-mono-tabular text-slate-400">
+                          <span className="font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
                             {nowOnMat.poolScoredCount}/{nowOnMat.poolTotalCount} scored
                           </span>
                         </div>
-                        <div className="rounded-lg bg-slate-900 border border-slate-800 px-3 py-2.5">
-                          <div className="text-sm font-extrabold text-white">
+                        <div className="rounded-lg bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] px-3 py-2.5">
+                          <div className="text-sm font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                             {nowOnMat.poolPending?.[0]?.name}
                           </div>
-                          <div className="text-xs text-slate-400">
+                          <div className="text-xs text-[#716D65] dark:text-[#A8A298]">
                             {nowOnMat.poolPending?.[0]?.dojo || 'Independent'}
                           </div>
                         </div>
@@ -680,7 +726,7 @@ export function TatamiManagerView({
                           <button
                             type="button"
                             onClick={() => handleCallOutMatItem(matName, nowOnMat)}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition-colors"
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-[10px] bg-[#B9954D] hover:bg-[#A7833D] text-white text-xs font-bold transition-colors"
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                             Call Out Player (IN)
@@ -693,7 +739,7 @@ export function TatamiManagerView({
                                 nowOnMat.poolPending?.[0]?.id,
                               )
                             }
-                            className="inline-flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 border border-amber-600/70 text-amber-200 text-xs font-bold transition-colors"
+                            className="inline-flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-[10px] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#D8D0C2] dark:border-[#302D28] text-[#8A692B] dark:text-[#DFBE76] text-xs font-bold transition-colors"
                           >
                             <Play className="w-3.5 h-3.5" />
                             Score Pool
@@ -702,7 +748,7 @@ export function TatamiManagerView({
                       </div>
                     )
                   ) : (
-                    <div className="py-5 text-center text-xs text-slate-500">
+                    <div className="py-5 text-center text-xs text-[#A09A90] dark:text-[#787268]">
                       No active bouts or pending Kata pool competitors assigned to {matName}.
                     </div>
                   )}
@@ -710,12 +756,12 @@ export function TatamiManagerView({
 
                 {/* ON DECK (NEXT UP) */}
                 {onDeck && (
-                  <div className="rounded-xl bg-slate-900/60 border border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="rounded-xl bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] px-4 py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[10px] font-extrabold uppercase text-amber-300">
+                      <div className="text-[10px] font-extrabold uppercase text-[#8A692B] dark:text-[#DFBE76]">
                         On Deck (Next)
                       </div>
-                      <div className="text-xs font-bold text-white truncate mt-0.5">
+                      <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] truncate mt-0.5">
                         {onDeck.kind === 'bout' && onDeck.bout
                           ? `Bout #${onDeck.bout.number}: ${onDeck.bout.aka?.name} vs ${onDeck.bout.ao?.name}`
                           : `${onDeck.poolPending?.[0]?.name} · ${onDeck.bracket.divisionName}`}
@@ -724,7 +770,7 @@ export function TatamiManagerView({
                     <button
                       type="button"
                       onClick={() => handleCallOutMatItem(matName, onDeck, 'On Deck')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-300 shrink-0"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-bold text-[#8A692B] dark:text-[#DFBE76] shrink-0 transition-colors"
                     >
                       <Volume2 className="w-3.5 h-3.5" />
                       Call Next
@@ -734,11 +780,11 @@ export function TatamiManagerView({
 
                 {/* ASSIGNED DIVISIONS ON THIS MAT */}
                 <div className="space-y-2">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#716D65] dark:text-[#A8A298]">
                     Assigned Divisions ({assignedBrackets.length})
                   </div>
                   {assignedBrackets.length === 0 ? (
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-[#A09A90] dark:text-[#787268]">
                       Assign divisions below to schedule them on {matName}.
                     </p>
                   ) : (
@@ -746,20 +792,21 @@ export function TatamiManagerView({
                       {assignedBrackets.map((br) => (
                         <div
                           key={br.id}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800/80 text-xs"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] text-xs"
                         >
                           <div className="min-w-0">
                             <span
                               className={`text-[10px] font-extrabold uppercase mr-1.5 ${
-                                br.discipline === 'kata' ? 'text-amber-400' : 'text-red-400'
+                                br.discipline === 'kata' ? 'text-[#8A692B] dark:text-[#DFBE76]' : 'text-[#C83E35] dark:text-[#F26B61]'
                               }`}
                             >
                               {br.discipline}
                             </span>
-                            <span className="font-semibold text-slate-200 truncate">
+                            <span className="font-semibold text-[#27251F] dark:text-[#F5F2EB] truncate">
                               {br.divisionName}
                             </span>
                           </div>
+                          {canEditLayout && (
                           <select
                             aria-label={`Move ${br.divisionName} to another mat`}
                             disabled={busyBracketId === br.id}
@@ -767,15 +814,16 @@ export function TatamiManagerView({
                             onChange={(e) =>
                               void handleAssignMat(br.id, e.target.value || null)
                             }
-                            className="px-2 py-1 text-[11px] bg-slate-900 border border-slate-700 rounded text-slate-200"
+                            className="px-2 py-1 text-[11px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                           >
                             <option value="">Unassigned</option>
-                            {mats.map((m) => (
+                            {allMats.map((m) => (
                               <option key={m} value={m}>
                                 {m}
                               </option>
                             ))}
                           </select>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -788,25 +836,26 @@ export function TatamiManagerView({
       </div>
 
       {/* UNASSIGNED DIVISIONS POOL */}
-      <section className="rounded-xl bg-[#111827] border border-slate-800 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
+      {canEditLayout && (
+      <section className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-6 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
           <div>
-            <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <Swords className="w-4 h-4 text-blue-400" />
+            <h2 className="text-base font-bold text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-2">
+              <Swords className="w-4 h-4 text-[#2861CE] dark:text-[#6CA2FF]" />
               Unassigned Brackets ({unassignedBrackets.length})
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
               Pick a Tatami mat for each division to route bouts to the correct ring.
             </p>
           </div>
         </div>
 
         {brackets.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-400">
+          <div className="py-10 text-center text-sm text-[#716D65] dark:text-[#A8A298]">
             Generate brackets first to assign divisions to Tatami mats.
           </div>
         ) : unassignedBrackets.length === 0 ? (
-          <div className="py-6 text-center text-xs text-emerald-400 font-semibold">
+          <div className="py-6 text-center text-xs text-[#296D4C] dark:text-[#5AD197] font-semibold">
             All {brackets.length} divisions are assigned to Tatami mats!
           </div>
         ) : (
@@ -814,21 +863,21 @@ export function TatamiManagerView({
             {unassignedBrackets.map((br) => (
               <div
                 key={br.id}
-                className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 flex items-center justify-between gap-3"
+                className="rounded-xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-3.5 flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
                   <div
                     className={`text-[10px] font-extrabold uppercase ${
-                      br.discipline === 'kata' ? 'text-amber-400' : 'text-red-400'
+                      br.discipline === 'kata' ? 'text-[#8A692B] dark:text-[#DFBE76]' : 'text-[#C83E35] dark:text-[#F26B61]'
                     }`}
                   >
                     {br.discipline} · {br.athleteCount} athletes
                   </div>
-                  <div className="text-xs font-bold text-white truncate mt-0.5">
+                  <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] truncate mt-0.5">
                     {br.divisionName}
                   </div>
                   {br.tatami && !activeMatSet.has(br.tatami) && (
-                    <div className="text-[10px] font-semibold text-amber-400 mt-0.5">
+                    <div className="text-[10px] font-semibold text-[#9C6C22] dark:text-[#EAB354] mt-0.5">
                       Previously on {br.tatami} (inactive)
                     </div>
                   )}
@@ -839,7 +888,7 @@ export function TatamiManagerView({
                   disabled={busyBracketId === br.id}
                   value=""
                   onChange={(e) => void handleAssignMat(br.id, e.target.value || null)}
-                  className="px-2.5 py-1.5 text-xs font-semibold bg-slate-900 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500"
+                  className="px-2.5 py-1.5 text-xs font-semibold bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                 >
                   <option value="">Assign Mat...</option>
                   {mats.map((m) => (
@@ -853,6 +902,7 @@ export function TatamiManagerView({
           </div>
         )}
       </section>
+      )}
 
       {/* SCHEDULE & ETA MODAL */}
       <TatamiScheduleEtaModal
@@ -888,20 +938,6 @@ export function TatamiLobbyPage() {
 
   async function refreshLobbyState() {
     setTatamiConfig(loadTatamiConfig());
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && hasActiveBackendServer()) {
-      try {
-        const res = await fetch(resolveApiUrl('/api/state'), { cache: 'no-store' });
-        if (res.ok) {
-          const data = (await res.json()) as TournamentState;
-          setState(data);
-          setLastUpdated(new Date().toLocaleTimeString());
-          return;
-        }
-      } catch {
-        // fallback below
-      }
-    }
     const localSnap = await loadLocalSnapshot();
     if (localSnap) {
       setState(localSnap.state);
@@ -949,15 +985,18 @@ export function TatamiLobbyPage() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#060913] text-white p-6 md:p-8 flex flex-col gap-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
-        <div>
-          <div className="text-xs font-extrabold uppercase tracking-widest text-amber-400">
-            KAAI Karate Championship · Athlete Staging Board
+    <div className="min-h-screen bg-[#F7F4ED] dark:bg-[#000000] text-[#27251F] dark:text-[#F5F2EB] p-6 md:p-8 flex flex-col gap-6">
+      <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#E8E2D8] dark:border-[#22201D]">
+        <div className="flex items-center gap-3.5">
+          <KaaiEmblem className="w-11 h-11 rounded-[10px]" />
+          <div>
+            <div className="text-xs font-extrabold uppercase tracking-widest text-[#8A692B] dark:text-[#DFBE76]">
+              KAAI Karate Championship · Athlete Staging Board
+            </div>
+            <h1 className="text-2xl md:text-4xl font-extrabold tracking-tight mt-0.5 text-[#27251F] dark:text-[#F5F2EB] font-display">
+              Live Tatami Lobby &amp; Mat Schedule ({mats.length} Active)
+            </h1>
           </div>
-          <h1 className="text-2xl md:text-4xl font-extrabold tracking-tight mt-0.5">
-            Live Tatami Lobby &amp; Mat Schedule ({mats.length} Active)
-          </h1>
         </div>
 
         <div className="flex items-center gap-3">
@@ -965,21 +1004,21 @@ export function TatamiLobbyPage() {
             <button
               type="button"
               onClick={() => setLobbyCompanionQrOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#B9954D] hover:bg-[#A7833D] text-white text-xs font-bold transition-colors"
             >
               <Smartphone className="w-3.5 h-3.5" />
               Scan Athlete Companion QR
             </button>
           )}
           {lastUpdated && (
-            <span className="text-xs font-mono-tabular text-slate-400">
+            <span className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
               Updated {lastUpdated}
             </span>
           )}
           <button
             type="button"
             onClick={() => void refreshLobbyState()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Refresh
@@ -1001,29 +1040,29 @@ export function TatamiLobbyPage() {
           return (
             <div
               key={matName}
-              className="rounded-2xl bg-[#0F172A] border border-slate-700/80 p-5 flex flex-col gap-4 overflow-hidden"
+              className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-5 flex flex-col gap-4 overflow-hidden shadow-[0_1px_3px_rgba(39,37,31,0.04)]"
             >
-              <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-                <h2 className="text-xl font-extrabold text-amber-400">{matName}</h2>
-                <span className="text-xs font-mono-tabular text-slate-400">
+              <div className="flex items-center justify-between pb-3 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
+                <h2 className="text-xl font-extrabold text-[#8A692B] dark:text-[#DFBE76] font-display">{matName}</h2>
+                <span className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
                   {upcomingBouts.length} queued
                 </span>
               </div>
 
               {breakNotice && (
-                <div className="p-3 bg-rose-950/70 border border-rose-700 rounded-xl flex items-center gap-2 text-xs text-rose-200 font-bold">
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <div className="p-3 bg-[#FCEEEC] dark:bg-[#241010] border border-[#C83E35]/40 rounded-xl flex items-center gap-2 text-xs text-[#C83E35] dark:text-[#F26B61] font-bold">
+                  <AlertCircle className="w-4 h-4 text-[#C83E35] dark:text-[#F26B61] shrink-0" />
                   <span>{breakNotice}</span>
                 </div>
               )}
 
-              <div className="rounded-xl bg-slate-950 border border-emerald-600/50 p-4">
+              <div className="rounded-xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#32835C]/45 p-4">
                 <div className="flex items-center justify-between">
-                  <div className="text-[11px] font-extrabold uppercase text-emerald-400">
+                  <div className="text-[11px] font-extrabold uppercase text-[#296D4C] dark:text-[#5AD197]">
                     Now On Mat
                   </div>
                   {nowOnMat?.bout && (
-                    <span className="text-[10px] font-mono-tabular font-bold text-slate-400">
+                    <span className="text-[10px] font-mono-tabular font-bold text-[#716D65] dark:text-[#A8A298]">
                       Bout #{nowOnMat.bout.number}
                     </span>
                   )}
@@ -1031,50 +1070,50 @@ export function TatamiLobbyPage() {
                 {nowOnMat ? (
                   nowOnMat.kind === 'bout' && nowOnMat.bout ? (
                     <div className="mt-2 space-y-2">
-                      <div className="text-xs text-slate-400 truncate">
+                      <div className="text-xs text-[#716D65] dark:text-[#A8A298] truncate">
                         {nowOnMat.bracket.divisionName} · {nowOnMat.roundLabel}
                       </div>
-                      <div className="text-base font-extrabold text-red-300 truncate">
+                      <div className="text-base font-extrabold text-[#C83E35] dark:text-[#F26B61] truncate">
                         AKA: {nowOnMat.bout.aka?.name} ({nowOnMat.bout.aka?.dojo || 'Independent'})
                       </div>
-                      <div className="text-base font-extrabold text-blue-300 truncate">
+                      <div className="text-base font-extrabold text-[#2861CE] dark:text-[#6CA2FF] truncate">
                         AO: {nowOnMat.bout.ao?.name} ({nowOnMat.bout.ao?.dojo || 'Independent'})
                       </div>
                     </div>
                   ) : (
                     <div className="mt-2">
-                      <div className="text-xs text-slate-400 truncate">
+                      <div className="text-xs text-[#716D65] dark:text-[#A8A298] truncate">
                         {nowOnMat.bracket.divisionName}
                       </div>
-                      <div className="text-lg font-extrabold text-white mt-1 truncate">
+                      <div className="text-lg font-extrabold text-[#27251F] dark:text-[#F5F2EB] mt-1 truncate">
                         {nowOnMat.poolPending?.[0]?.name}
                       </div>
                     </div>
                   )
                 ) : (
-                  <div className="text-sm text-slate-500 mt-2">Mat Standby</div>
+                  <div className="text-sm text-[#A09A90] dark:text-[#787268] mt-2">Mat Standby</div>
                 )}
               </div>
 
-              <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-4">
+              <div className="rounded-xl bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-4">
                 <div className="flex items-center justify-between">
-                  <div className="text-[11px] font-extrabold uppercase text-amber-300">
+                  <div className="text-[11px] font-extrabold uppercase text-[#8A692B] dark:text-[#DFBE76]">
                     On Deck (Report Soon)
                   </div>
                   {onDeckEta && (
-                    <span className="text-[11px] font-mono-tabular font-extrabold text-amber-400">
+                    <span className="text-[11px] font-mono-tabular font-extrabold text-[#8A692B] dark:text-[#DFBE76]">
                       Est: {onDeckEta.estimatedStartTimeStr}
                     </span>
                   )}
                 </div>
                 {onDeck ? (
-                  <div className="text-sm font-bold text-white mt-1.5">
+                  <div className="text-sm font-bold text-[#27251F] dark:text-[#F5F2EB] mt-1.5">
                     {onDeck.kind === 'bout' && onDeck.bout
                       ? `Bout #${onDeck.bout.number}: ${onDeck.bout.aka?.name} vs ${onDeck.bout.ao?.name}`
                       : `${onDeck.poolPending?.[0]?.name} (${onDeck.bracket.divisionName})`}
                   </div>
                 ) : (
-                  <div className="text-xs text-slate-500 mt-1">None queued</div>
+                  <div className="text-xs text-[#A09A90] dark:text-[#787268] mt-1">None queued</div>
                 )}
               </div>
             </div>

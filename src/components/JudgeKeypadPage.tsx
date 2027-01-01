@@ -1,38 +1,35 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Flag,
+  Lock,
   MapPin,
+  Radio,
   Send,
   ShieldCheck,
-  Swords,
-  Wifi,
-  WifiOff,
-  Zap,
+  Users,
 } from 'lucide-react';
-import type {
-  Bout,
-  BoutSide,
-  Bracket,
-  JudgeConsensusEvent,
-  JudgeHanteiVote,
-  JudgePointTap,
-  JudgePointValue,
-  JudgeRuntimeConfig,
-  JudgeSlot,
-  TournamentState,
-} from '../types';
-import { getBoutRoundLabel, type LiveArenaSnapshot } from '../utils/arenaSync';
+import type { Bout, BoutSide, Bracket, JudgePointValue, JudgeSlot } from '../types';
+import { getBoutRoundLabel } from '../utils/arenaSync';
 import { playTone } from '../utils/audio';
 import {
-  fetchJudgeState,
-  sendJudgeHantei,
-  sendJudgeKata,
-  sendJudgeTap,
-  subscribeJudgeChannel,
+  buildJudgeCloudUrl,
+  formatMatLabel,
+  isJudgeInputActive,
+  JUDGE_INPUT_EXPIRY_MS,
+  matchesMatNumber,
+  normalizeMatNumber,
+  submitFirestoreJudgeScore,
+  subscribeActiveMatSession,
+  subscribeFirestoreJudgeScores,
+  subscribeFirestoreTournamentLive,
+  type ActiveMatSessionDoc,
+  type FirestoreJudgeScoreDoc,
 } from '../utils/judgeSync';
-import { getActiveMatNames, loadTatamiConfig } from '../utils/tatamiConfig';
+import { KaaiEmblem } from './KaaiLogo';
 
 const JUDGE_SEAT_STORAGE_KEY = 'kaai_judge_seat_v1';
 
@@ -50,73 +47,49 @@ export function isJudgeKeypadMode(): boolean {
   return false;
 }
 
-export function getJudgeKeypadHref(tatami?: string, seat?: JudgeSlot): string {
-  if (typeof window === 'undefined') {
-    const parts = ['judge=1'];
-    if (tatami) parts.push(`tatami=${encodeURIComponent(tatami)}`);
-    if (seat) parts.push(`seat=${seat}`);
-    return `?${parts.join('&')}#${parts.join('&')}`;
-  }
-  try {
-    const url = new URL(window.location.href);
-    url.searchParams.set('judge', '1');
-    if (tatami) url.searchParams.set('tatami', tatami);
-    else url.searchParams.delete('tatami');
-    if (seat) url.searchParams.set('seat', String(seat));
-    else url.searchParams.delete('seat');
-    const hashParts = ['judge=1'];
-    if (tatami) hashParts.push(`tatami=${encodeURIComponent(tatami)}`);
-    if (seat) hashParts.push(`seat=${seat}`);
-    url.hash = hashParts.join('&');
-    return url.toString();
-  } catch {
-    return '?judge=1#judge=1';
-  }
+export function getJudgeKeypadHref(
+  tatami?: string,
+  seat?: JudgeSlot,
+  ownerUid?: string,
+  tournamentId?: string,
+): string {
+  return buildJudgeCloudUrl({
+    baseUrl:
+      typeof window !== 'undefined'
+        ? window.location.origin + import.meta.env.BASE_URL.replace(/\/$/, '')
+        : '',
+    ownerUid: ownerUid ?? '',
+    tournamentId: tournamentId ?? 'default',
+    matNumber: normalizeMatNumber(tatami),
+    judgeId: seat ?? 'any',
+  });
 }
 
-export function openJudgeKeypadWindow(tatami?: string, seat?: JudgeSlot): Window | null {
-  if (typeof window === 'undefined') return null;
-  const href = getJudgeKeypadHref(tatami, seat);
-  const width = Math.min(540, window.screen.availWidth);
-  const height = Math.min(880, window.screen.availHeight);
-  const left = Math.floor((window.screen.availWidth - width) / 2);
-  const top = Math.floor((window.screen.availHeight - height) / 2);
-  return window.open(
-    href,
-    'KAAI_JUDGE_KEYPAD',
-    `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`,
-  );
-}
-
-function getInitialTatami(mats: string[]): string {
-  if (typeof window === 'undefined') return mats[0] ?? 'Tatami 1';
+function readParam(name: string): string {
+  if (typeof window === 'undefined') return '';
   try {
-    const t = new URLSearchParams(window.location.search).get('tatami');
-    if (t && t.trim()) return t.trim();
+    const v = new URLSearchParams(window.location.search).get(name);
+    if (v && v.trim()) return v.trim();
   } catch {
     // ignore
   }
-  const m = (window.location.hash || '').match(/tatami=([^&]+)/);
+  const m = (window.location.hash || '').match(new RegExp(`(?:^|[&#?])${name}=([^&#]+)`));
   if (m && m[1]) {
     try {
-      return decodeURIComponent(m[1]);
+      return decodeURIComponent(m[1]).trim();
     } catch {
-      return m[1];
+      return m[1].trim();
     }
   }
-  return mats[0] ?? 'Tatami 1';
+  return '';
 }
 
 function getInitialSeat(): JudgeSlot {
+  const fromJudgeId = Number(readParam('judgeId'));
+  if ([1, 2, 3, 4, 5].includes(fromJudgeId)) return fromJudgeId as JudgeSlot;
+  const fromLegacySeat = Number(readParam('seat'));
+  if ([1, 2, 3, 4, 5].includes(fromLegacySeat)) return fromLegacySeat as JudgeSlot;
   if (typeof window !== 'undefined') {
-    try {
-      const s = Number(new URLSearchParams(window.location.search).get('seat'));
-      if ([1, 2, 3, 4, 5].includes(s)) return s as JudgeSlot;
-    } catch {
-      // ignore
-    }
-    const m = (window.location.hash || '').match(/seat=([1-5])/);
-    if (m && m[1]) return Number(m[1]) as JudgeSlot;
     try {
       const saved = Number(window.localStorage.getItem(JUDGE_SEAT_STORAGE_KEY));
       if ([1, 2, 3, 4, 5].includes(saved)) return saved as JudgeSlot;
@@ -127,35 +100,39 @@ function getInitialSeat(): JudgeSlot {
   return 1;
 }
 
+function getInitialMatNumber(): string {
+  const rawMat = readParam('mat') || readParam('tatami') || '1';
+  return normalizeMatNumber(rawMat);
+}
+
+const WHOLE_NUMBERS = [5, 6, 7, 8, 9, 10] as const;
+const DECIMAL_DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
 export function JudgeKeypadPage() {
-  const mats = useMemo(() => getActiveMatNames(loadTatamiConfig()), []);
-  const [selectedMat, setSelectedMat] = useState<string>(() => getInitialTatami(mats));
+  const ownerUid = useMemo(() => readParam('owner'), []);
+  const tournamentId = useMemo(() => readParam('tournament') || 'default', []);
+  const [matNumber, setMatNumber] = useState<string>(() => getInitialMatNumber());
   const [judgeSlot, setJudgeSlot] = useState<JudgeSlot>(() => getInitialSeat());
-  const [modeTab, setModeTab] = useState<'kumite' | 'kata'>('kumite');
 
-  const [state, setState] = useState<TournamentState>({
-    kataDivisions: [],
-    kumiteDivisions: [],
-    athletes: [],
-    brackets: [],
-  });
-  const [arenaSnapshot, setArenaSnapshot] = useState<LiveArenaSnapshot | null>(null);
-  const [config, setConfig] = useState<JudgeRuntimeConfig>({
-    judgeKeypadsEnabled: false,
-    twoSecondSyncRuleEnabled: false,
-    syncWindowMs: 2000,
-  });
-  const [taps, setTaps] = useState<JudgePointTap[]>([]);
-  const [consensuses, setConsensuses] = useState<JudgeConsensusEvent[]>([]);
-  const [hanteiVotes, setHanteiVotes] = useState<JudgeHanteiVote[]>([]);
-  const [wsConnected, setWsConnected] = useState(false);
+  const [tournamentName, setTournamentName] = useState<string>('');
+  const [isFrozen, setIsFrozen] = useState(false);
+  const [brackets, setBrackets] = useState<Bracket[]>([]);
+  const [activeSession, setActiveSession] = useState<ActiveMatSessionDoc | null>(null);
+  const [cloudConnected, setCloudConnected] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [judgeScores, setJudgeScores] = useState<FirestoreJudgeScoreDoc[]>([]);
 
+  // Kata numeric keypad state (5.0 – 10.0 in 0.1 increments)
+  const [kataWhole, setKataWhole] = useState<number>(8);
+  const [kataDecimal, setKataDecimal] = useState<number>(0);
   const [kataSide, setKataSide] = useState<BoutSide>('aka');
-  const [kataScoreInput, setKataScoreInput] = useState('');
-  const [sending, setSending] = useState(false);
-  const [lastFeedback, setLastFeedback] = useState<{ text: string; kind: 'ok' | 'consensus' | 'err' } | null>(null);
 
-  const seenConsensusRef = useRef<Set<string>>(new Set());
+  const [sending, setSending] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [lastFeedback, setLastFeedback] = useState<{
+    text: string;
+    kind: 'ok' | 'err';
+  } | null>(null);
 
   useEffect(() => {
     try {
@@ -167,79 +144,91 @@ export function JudgeKeypadPage() {
 
   useEffect(() => {
     if (!lastFeedback) return;
-    const t = window.setTimeout(() => setLastFeedback(null), 3200);
+    const t = window.setTimeout(() => setLastFeedback(null), JUDGE_INPUT_EXPIRY_MS);
     return () => window.clearTimeout(t);
   }, [lastFeedback]);
 
+  // Fast local expiry clock so Kumite inputs clear across all judge panels after exactly 2 seconds
   useEffect(() => {
-    let cancelled = false;
-    const syncOnce = async () => {
-      try {
-        const res = await fetchJudgeState({ tatami: selectedMat });
-        if (!res || cancelled) return;
-        setState(res.state);
-        setConfig(res.config);
-        setTaps(res.taps);
-        setConsensuses(res.consensuses);
-        setHanteiVotes(res.hanteiVotes);
-        if (res.arenaSnapshot) setArenaSnapshot(res.arenaSnapshot);
-      } catch {
-        // retry on next interval
-      }
-    };
+    const hasKumiteDocs = judgeScores.some(
+      (d) =>
+        d.matNumber === matNumber &&
+        d.discipline === 'kumite' &&
+        d.mode === 'kumite' &&
+        isJudgeInputActive(d.submittedAt, Date.now(), JUDGE_INPUT_EXPIRY_MS),
+    );
+    if (!hasKumiteDocs) return;
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 150);
+    return () => window.clearInterval(interval);
+  }, [judgeScores, matNumber]);
 
-    void syncOnce();
-    const unsub = subscribeJudgeChannel({
-      onInit: ({ config: cfg, taps: t, consensuses: c, hanteiVotes: hv, arenaSnapshot: snap }) => {
-        setConfig(cfg);
-        setTaps(t);
-        setConsensuses(c);
-        setHanteiVotes(hv);
-        c.forEach((ev) => seenConsensusRef.current.add(ev.id));
-        if (snap) setArenaSnapshot(snap);
-      },
-      onSettingsUpdated: (cfg) => setConfig(cfg),
-      onTap: ({ consensus, taps: t, consensuses: c }) => {
-        setTaps(t);
-        setConsensuses(c);
-        if (consensus && !seenConsensusRef.current.has(consensus.id)) {
-          seenConsensusRef.current.add(consensus.id);
-          if (consensus.tatami === selectedMat) {
-            playTone(1046.5, 110, 0, 0.25, 'triangle');
-            setLastFeedback({
-              text: `2s SYNC CONFIRMED: J${consensus.judgeSlots.join('+J')} → ${consensus.side.toUpperCase()} +${consensus.points}`,
-              kind: 'consensus',
-            });
-          }
-        }
-      },
-      onHanteiUpdated: (hv) => setHanteiVotes(hv),
-      onCleared: ({ taps: t, consensuses: c, hanteiVotes: hv }) => {
-        setTaps(t);
-        setConsensuses(c);
-        setHanteiVotes(hv);
-      },
-      onArenaUpdate: (snap) => {
-        if (snap) setArenaSnapshot(snap);
-      },
-      onConnectionChange: setWsConnected,
-    });
+  // Real-time Firestore subscriptions (zero admin login required)
+  useEffect(() => {
+    if (!ownerUid || !tournamentId) {
+      setCloudConnected(false);
+      setCloudError('Missing tournament link parameters. Ask the organizer for a fresh Judge QR code.');
+      return;
+    }
 
-    const poll = window.setInterval(() => {
-      void syncOnce();
-    }, 3500);
+    setCloudError(null);
+    const unsubTournament = subscribeFirestoreTournamentLive(
+      ownerUid,
+      tournamentId,
+      (snap) => {
+        setTournamentName(snap.tournamentName);
+        setIsFrozen(snap.isFrozen);
+        setBrackets(snap.brackets);
+        setCloudError(null);
+      },
+      (err) => {
+        setCloudError(err.message || 'Unable to connect to tournament.');
+      },
+      (connected) => setCloudConnected(connected),
+    );
+
+    const unsubSession = subscribeActiveMatSession(
+      ownerUid,
+      tournamentId,
+      matNumber,
+      (session) => {
+        setActiveSession(session);
+        setCloudConnected(true);
+      },
+      (err) => {
+        console.warn('[JudgeKeypad] activeMatSession error:', err);
+      },
+    );
+
+    const unsubScores = subscribeFirestoreJudgeScores(
+      ownerUid,
+      tournamentId,
+      (scores) => setJudgeScores(scores),
+      (err) => setCloudError(err.message || 'Could not sync live judge scores.'),
+    );
 
     return () => {
-      cancelled = true;
-      unsub();
-      window.clearInterval(poll);
+      unsubTournament();
+      unsubSession();
+      unsubScores();
     };
-  }, [selectedMat]);
+  }, [ownerUid, tournamentId, matNumber]);
 
-  const matUpcoming = useMemo(() => {
+  const availableMats = useMemo(() => {
+    const nums = new Set<string>(['1', '2', '3', '4']);
+    brackets.forEach((b) => {
+      if (b.tatami) nums.add(normalizeMatNumber(b.tatami));
+    });
+    nums.add(matNumber);
+    return Array.from(nums).sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+  }, [brackets, matNumber]);
+
+  // Fallback derived active bout from brackets when operator hasn't published activeMatSessions yet
+  const fallbackLiveBout = useMemo(() => {
+    const matBrackets = brackets.filter((b) => matchesMatNumber(b.tatami, matNumber));
     const items: Array<{ bout: Bout; bracket: Bracket }> = [];
-    for (const br of state.brackets) {
-      if ((br.tatami ?? '') !== selectedMat) continue;
+    for (const br of matBrackets) {
       if (br.discipline === 'kata' && (br.kataMode ?? 'pool') === 'pool') continue;
       for (const round of br.rounds) {
         for (const bout of round) {
@@ -249,117 +238,130 @@ export function JudgeKeypadPage() {
         }
       }
     }
-    return items.sort((a, b) => {
+    items.sort((a, b) => {
       const aActive = a.bout.status === 'in_progress' ? 0 : 1;
       const bActive = b.bout.status === 'in_progress' ? 0 : 1;
       return aActive - bActive || a.bout.number - b.bout.number;
     });
-  }, [state.brackets, selectedMat]);
-
-  const liveBout = useMemo(() => {
-    const arenaBout = arenaSnapshot?.bout ?? null;
-    if (arenaBout) {
-      const matchingBracket = state.brackets.find((br) => br.id === arenaBout.bracketId);
-      const arenaMat = matchingBracket?.tatami ?? null;
-      if (!arenaMat || arenaMat === selectedMat) {
-        return {
-          bout: arenaBout,
-          divisionName: arenaSnapshot?.divisionName ?? matchingBracket?.divisionName ?? '',
-          roundLabel:
-            arenaSnapshot?.roundLabel ??
-            (matchingBracket
-              ? getBoutRoundLabel(arenaBout, matchingBracket.rounds.length)
-              : `Round ${arenaBout.round}`),
-          kumite: arenaSnapshot?.kumite ?? null,
-        };
-      }
-    }
-    const top = matUpcoming[0];
+    const top = items[0];
     if (!top) return null;
     return {
       bout: top.bout,
-      divisionName: top.bracket.divisionName,
+      bracket: top.bracket,
       roundLabel: getBoutRoundLabel(top.bout, top.bracket.rounds.length),
-      kumite: {
-        akaScore: top.bout.akaScore,
-        aoScore: top.bout.aoScore,
-        remainingSeconds: top.bout.remainingSeconds,
-      },
     };
-  }, [arenaSnapshot, state.brackets, selectedMat, matUpcoming]);
+  }, [brackets, matNumber]);
 
-  const activeBoutId = liveBout?.bout.id ?? null;
+  const resolvedDiscipline: 'kata' | 'kumite' = activeSession
+    ? activeSession.discipline
+    : fallbackLiveBout?.bracket.discipline === 'kata'
+      ? 'kata'
+      : 'kumite';
 
-  const myHanteiVote = useMemo(
+  const resolvedMode = activeSession
+    ? activeSession.mode
+    : fallbackLiveBout?.bracket.discipline === 'kata'
+      ? fallbackLiveBout.bracket.kataMode === 'flags'
+        ? '1v1_flags'
+        : '1v1_points'
+      : 'kumite';
+
+  const isSessionLocked = isFrozen || activeSession?.status === 'locked';
+  const wkfAutoConsensusActive = activeSession?.twoSecondSyncRuleEnabled !== false;
+
+  const targetDivisionName =
+    activeSession?.divisionName || fallbackLiveBout?.bracket.divisionName || `Tatami ${matNumber}`;
+  const targetBoutOrDivisionId =
+    activeSession?.boutId ||
+    activeSession?.divisionId ||
+    fallbackLiveBout?.bout.id ||
+    `mat_${matNumber}`;
+  const targetCompetitorId =
+    resolvedMode === 'pool_top4'
+      ? activeSession?.competitorId ?? null
+      : resolvedMode === '1v1_points' || resolvedMode === '1v1_flags'
+        ? kataSide === 'aka'
+          ? fallbackLiveBout?.bout.aka?.id ?? activeSession?.competitorId ?? null
+          : fallbackLiveBout?.bout.ao?.id ?? activeSession?.competitorId ?? null
+        : null;
+
+  const activeKataScore = kataWhole === 10 ? 10.0 : Math.round((kataWhole + kataDecimal / 10) * 10) / 10;
+
+  // Scores submitted on this mat (Kumite call inputs auto-expire after exactly 2 seconds)
+  const matScores = useMemo(
     () =>
-      hanteiVotes.find(
-        (v) =>
-          v.tatami === selectedMat &&
-          v.judgeSlot === judgeSlot &&
-          (!activeBoutId || !v.boutId || v.boutId === activeBoutId),
-      )?.side ?? null,
-    [hanteiVotes, selectedMat, judgeSlot, activeBoutId],
+      judgeScores
+        .filter((d) => {
+          if (d.matNumber !== matNumber) return false;
+          if (d.discipline === 'kumite' && d.mode === 'kumite') {
+            return isJudgeInputActive(d.submittedAt, nowMs, JUDGE_INPUT_EXPIRY_MS);
+          }
+          return true;
+        })
+        .sort((a, b) => a.judgeId - b.judgeId),
+    [judgeScores, matNumber, nowMs],
   );
 
-  const recentTapsForMat = useMemo(() => {
-    const now = Date.now();
-    return taps
-      .filter(
-        (t) =>
-          t.tatami === selectedMat &&
-          (!activeBoutId || !t.boutId || t.boutId === activeBoutId) &&
-          now - t.createdAt < 6000,
-      )
-      .slice(0, 8);
-  }, [taps, selectedMat, activeBoutId]);
-
-  const recentConsensuses = useMemo(
-    () =>
-      consensuses
-        .filter(
-          (c) =>
-            c.tatami === selectedMat &&
-            (!activeBoutId || !c.boutId || c.boutId === activeBoutId),
-        )
-        .slice(0, 4),
-    [consensuses, selectedMat, activeBoutId],
+  const myCurrentDoc = useMemo(
+    () => matScores.find((d) => d.judgeId === judgeSlot) ?? null,
+    [matScores, judgeSlot],
   );
 
-  async function handleKumiteTap(side: BoutSide, points: JudgePointValue) {
-    if (sending) return;
+  const akaName = activeSession?.akaName || fallbackLiveBout?.bout.aka?.name || 'AKA';
+  const aoName = activeSession?.aoName || fallbackLiveBout?.bout.ao?.name || 'AO';
+
+  async function sendSubmission(payload: {
+    discipline: 'kata' | 'kumite';
+    mode: 'kata_pool' | 'kata_points' | 'kata_flags' | 'kumite' | 'hantei';
+    competitorId?: string | null;
+    score?: number | null;
+    flag?: BoutSide | null;
+    call?: string | null;
+    callType?: 'points' | 'penalty' | 'hantei' | 'flag' | null;
+    side?: BoutSide | null;
+    points?: JudgePointValue | null;
+    hantei?: BoutSide | null;
+    successText: string;
+  }) {
+    if (!ownerUid || !tournamentId || sending) return;
+    if (isFrozen) {
+      setLastFeedback({ text: 'Tournament is frozen. Scores are locked.', kind: 'err' });
+      return;
+    }
+    if (activeSession?.status === 'locked') {
+      setLastFeedback({ text: 'Current bout/round is locked by the main operator.', kind: 'err' });
+      return;
+    }
     setSending(true);
     try {
+      await submitFirestoreJudgeScore({
+        ownerUid,
+        tournamentId,
+        boutOrDivisionId: targetBoutOrDivisionId,
+        judgeId: judgeSlot,
+        discipline: payload.discipline,
+        competitorId: payload.competitorId ?? null,
+        score: payload.score ?? null,
+        flag: payload.flag ?? null,
+        call: payload.call ?? null,
+        callType: payload.callType ?? null,
+        matNumber,
+        mode: payload.mode,
+        side: payload.side ?? null,
+        points: payload.points ?? null,
+        hantei: payload.hantei ?? null,
+      });
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         try {
-          navigator.vibrate(45);
+          navigator.vibrate(40);
         } catch {
           // ignore
         }
       }
-      playTone(side === 'aka' ? 740 : 620, 75, 0, 0.2, 'sine');
-      const res = await sendJudgeTap({
-        tatami: selectedMat,
-        boutId: activeBoutId,
-        judgeSlot,
-        side,
-        points,
-      });
-      if (res.consensus) {
-        seenConsensusRef.current.add(res.consensus.id);
-        setLastFeedback({
-          text: `2s SYNC CONFIRMED! J${res.consensus.judgeSlots.join('+J')} → ${side.toUpperCase()} +${points}`,
-          kind: 'consensus',
-        });
-      } else {
-        const label = points === 3 ? 'Ippon' : points === 2 ? 'Waza-ari' : 'Yuko';
-        setLastFeedback({
-          text: `Sent ${side.toUpperCase()} +${points} (${label})`,
-          kind: 'ok',
-        });
-      }
+      setLastFeedback({ text: payload.successText, kind: 'ok' });
     } catch (err) {
       setLastFeedback({
-        text: err instanceof Error ? err.message : 'Failed to send tap.',
+        text: err instanceof Error ? err.message : 'Failed to submit to MySQL Cloud.',
         kind: 'err',
       });
     } finally {
@@ -367,159 +369,164 @@ export function JudgeKeypadPage() {
     }
   }
 
+  async function handleSubmitKataPoints() {
+    const score = Math.max(5.0, Math.min(10.0, activeKataScore));
+    playTone(784, 70, 0, 0.18, 'sine');
+    const isPool = resolvedMode === 'pool_top4';
+    await sendSubmission({
+      discipline: 'kata',
+      mode: isPool ? 'kata_pool' : 'kata_points',
+      competitorId: targetCompetitorId,
+      score,
+      side: isPool ? null : kataSide,
+      call: `${score.toFixed(1)}`,
+      callType: null,
+      successText: isPool
+        ? `Submitted J${judgeSlot} Kata score ${score.toFixed(1)}${activeSession?.competitorName ? ` for ${activeSession.competitorName}` : ''}`
+        : `Submitted J${judgeSlot} ${kataSide.toUpperCase()} Kata score ${score.toFixed(1)}`,
+    });
+  }
+
+  async function handleSubmitKataFlag(flagSide: BoutSide) {
+    playTone(flagSide === 'aka' ? 740 : 620, 75, 0, 0.2, 'sine');
+    await sendSubmission({
+      discipline: 'kata',
+      mode: 'kata_flags',
+      competitorId: flagSide === 'aka' ? fallbackLiveBout?.bout.aka?.id ?? null : fallbackLiveBout?.bout.ao?.id ?? null,
+      flag: flagSide,
+      side: flagSide,
+      call: flagSide === 'aka' ? 'AKA Red Flag' : 'AO Blue Flag',
+      callType: 'flag',
+      successText: `Submitted J${judgeSlot} Flag: ${flagSide.toUpperCase()}`,
+    });
+  }
+
+  async function handleKumiteCall(side: BoutSide, points: JudgePointValue) {
+    playTone(side === 'aka' ? 740 : 620, 75, 0, 0.2, 'sine');
+    const label = points === 3 ? '+3 Ippon' : points === 2 ? '+2 Waza-ari' : '+1 Yuko';
+    await sendSubmission({
+      discipline: 'kumite',
+      mode: 'kumite',
+      competitorId: side === 'aka' ? fallbackLiveBout?.bout.aka?.id ?? null : fallbackLiveBout?.bout.ao?.id ?? null,
+      side,
+      points,
+      score: points,
+      call: label,
+      callType: 'points',
+      successText: wkfAutoConsensusActive
+        ? `Sent ${side.toUpperCase()} ${label} · 2+ match pauses clock for table confirm`
+        : `Sent call to table: ${side.toUpperCase()} ${label} (awaiting confirmation)`,
+    });
+  }
+
+  async function handleKumitePenaltyCall(side: BoutSide) {
+    playTone(520, 90, 0, 0.2, 'triangle');
+    await sendSubmission({
+      discipline: 'kumite',
+      mode: 'kumite',
+      competitorId: side === 'aka' ? fallbackLiveBout?.bout.aka?.id ?? null : fallbackLiveBout?.bout.ao?.id ?? null,
+      side,
+      points: null,
+      score: null,
+      call: 'Chui',
+      callType: 'penalty',
+      successText: `Sent penalty call: ${side.toUpperCase()} Chui (sent to table operator)`,
+    });
+  }
+
   async function handleHanteiTap(side: BoutSide) {
-    const nextSide = myHanteiVote === side ? null : side;
-    try {
-      playTone(800, 70, 0, 0.18, 'triangle');
-      const votes = await sendJudgeHantei({
-        tatami: selectedMat,
-        boutId: activeBoutId,
-        judgeSlot,
-        side: nextSide,
-      });
-      setHanteiVotes(votes);
-      setLastFeedback({
-        text: nextSide ? `Hantei vote sent: ${nextSide.toUpperCase()}` : 'Hantei vote cleared',
-        kind: 'ok',
-      });
-    } catch (err) {
-      setLastFeedback({
-        text: err instanceof Error ? err.message : 'Failed to send Hantei.',
-        kind: 'err',
-      });
-    }
+    const nextSide = myCurrentDoc?.hantei === side ? null : side;
+    playTone(800, 70, 0, 0.18, 'triangle');
+    await sendSubmission({
+      discipline: 'kumite',
+      mode: 'hantei',
+      hantei: nextSide,
+      flag: nextSide,
+      side: nextSide,
+      call: nextSide ? `Hantei ${nextSide.toUpperCase()}` : null,
+      callType: 'hantei',
+      successText: nextSide ? `Hantei sent: ${nextSide.toUpperCase()}` : 'Hantei cleared',
+    });
   }
-
-  async function handleSendKataScore(e: React.FormEvent) {
-    e.preventDefault();
-    const raw = kataScoreInput.trim();
-    if (!raw) return;
-    let parsed = parseFloat(raw);
-    if (Number.isNaN(parsed)) return;
-    if (!raw.includes('.') && /^\d{2}$/.test(raw)) {
-      parsed = parsed / 10;
-    }
-    const clamped = Math.round(Math.max(0, Math.min(10, parsed)) * 10) / 10;
-    try {
-      await sendJudgeKata({
-        tatami: selectedMat,
-        boutId: activeBoutId,
-        judgeSlot,
-        side: kataSide,
-        score: clamped,
-      });
-      setKataScoreInput('');
-      setLastFeedback({
-        text: `Sent Kata Score: ${kataSide.toUpperCase()} ${clamped.toFixed(1)}`,
-        kind: 'ok',
-      });
-    } catch (err) {
-      setLastFeedback({
-        text: err instanceof Error ? err.message : 'Failed to send Kata score.',
-        kind: 'err',
-      });
-    }
-  }
-
-  async function handleSendKataFlag(flagSide: BoutSide) {
-    try {
-      await sendJudgeKata({
-        tatami: selectedMat,
-        boutId: activeBoutId,
-        judgeSlot,
-        side: flagSide,
-        flagSide,
-      });
-      setLastFeedback({
-        text: `Sent Kata Flag: ${flagSide.toUpperCase()}`,
-        kind: 'ok',
-      });
-    } catch (err) {
-      setLastFeedback({
-        text: err instanceof Error ? err.message : 'Failed to send Kata flag.',
-        kind: 'err',
-      });
-    }
-  }
-
-  const remainingSec = liveBout?.kumite?.remainingSeconds ?? 0;
-  const clockLabel = `${String(Math.floor(remainingSec / 60)).padStart(2, '0')}:${String(remainingSec % 60).padStart(2, '0')}`;
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col font-sans select-none">
+    <div className="min-h-screen bg-[#0C0D10] text-[#F5F2EB] flex flex-col font-sans select-none">
       {/* TOP BAR */}
-      <header className="sticky top-0 z-40 bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-800 px-4 py-3">
+      <header className="sticky top-0 z-40 bg-[#0C0D10]/95 backdrop-blur-md border-b border-[#262A33] px-4 py-3">
         <div className="max-w-2xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/50 flex items-center justify-center">
-              <Swords className="w-4 h-4 text-blue-400" />
-            </div>
+          <div className="flex items-center gap-2.5">
+            <KaaiEmblem className="w-8 h-8 rounded-[8px]" />
             <div>
-              <div className="text-xs font-black tracking-wide text-white uppercase">
-                Corner Judge Keypad
+              <div className="text-xs font-extrabold tracking-wide text-[#F5F2EB] uppercase">
+                {tournamentName || 'KAAI Judge Keypad'}
               </div>
-              <div className="text-[11px] text-slate-400">
-                {judgeSlot === 5 ? 'Judge 5 · Shushin' : `Corner Judge ${judgeSlot}`}
+              <div className="text-[11px] text-[#9CA3AF]">
+                {judgeSlot === 5 ? 'Judge 5 · Shushin' : `Judge ${judgeSlot} (Corner)`} ·{' '}
+                {formatMatLabel(matNumber)}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                config.twoSecondSyncRuleEnabled
-                  ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-300'
-                  : 'bg-slate-900 border-slate-700 text-slate-400'
-              }`}
-            >
-              <Zap className="w-3 h-3" />
-              {config.twoSecondSyncRuleEnabled ? '2s Sync ON' : '2s Sync OFF'}
-            </span>
-
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                wsConnected
-                  ? 'bg-blue-950/60 border-blue-600/60 text-blue-300'
-                  : 'bg-amber-950/60 border-amber-700/60 text-amber-300'
-              }`}
-            >
-              {wsConnected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-              {wsConnected ? 'Live' : 'Poll'}
-            </span>
-          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-[11px] font-bold border ${
+              cloudConnected && !cloudError
+                ? 'bg-[#0E2118] border-[#32835C]/40 text-[#5AD197]'
+                : 'bg-[#1C1810] border-[#D4AF37]/40 text-[#D4AF37]'
+            }`}
+          >
+            {cloudConnected && !cloudError ? (
+              <Cloud className="w-3.5 h-3.5" />
+            ) : (
+              <CloudOff className="w-3.5 h-3.5" />
+            )}
+            {cloudConnected && !cloudError ? 'Cloud Live' : 'Connecting…'}
+          </span>
         </div>
       </header>
 
       <main className="flex-1 w-full max-w-2xl mx-auto p-4 space-y-4">
+        {cloudError && (
+          <div className="rounded-[12px] bg-[#DC2626]/10 border border-[#DC2626]/40 px-4 py-3 text-xs text-[#FCA5A5]">
+            {cloudError}
+          </div>
+        )}
+
+        {isFrozen && (
+          <div className="rounded-[12px] bg-[#1C1810] border border-[#D4AF37]/45 px-4 py-3 text-xs text-[#D4AF37] font-semibold flex items-center gap-2">
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>This tournament is frozen. Judge submissions are locked.</span>
+          </div>
+        )}
+
         {/* SEAT & MAT SELECTOR */}
         <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl bg-[#0F1624] border border-slate-800 p-3">
-            <label className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1 mb-1">
-              <MapPin className="w-3 h-3 text-blue-400" />
+          <div className="rounded-[14px] bg-[#14161B] border border-[#262A33] p-3">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] flex items-center gap-1 mb-1.5">
+              <MapPin className="w-3 h-3 text-[#D4AF37]" />
               Tatami Mat
             </label>
             <select
-              value={selectedMat}
-              onChange={(e) => setSelectedMat(e.target.value)}
-              className="w-full px-2.5 py-1.5 text-xs font-bold bg-slate-950 border border-slate-700 rounded-lg text-white"
+              value={matNumber}
+              onChange={(e) => setMatNumber(e.target.value)}
+              className="w-full px-2.5 py-2 text-xs font-bold bg-[#0C0D10] border border-[#262A33] rounded-[10px] text-[#F5F2EB] focus:outline-none focus:border-[#D4AF37]"
             >
-              {mats.map((m) => (
+              {availableMats.map((m) => (
                 <option key={m} value={m}>
-                  {m}
+                  Tatami {m}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="rounded-xl bg-[#0F1624] border border-slate-800 p-3">
-            <label className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1 mb-1">
-              <ShieldCheck className="w-3 h-3 text-amber-400" />
-              My Judge Role
+          <div className="rounded-[14px] bg-[#14161B] border border-[#262A33] p-3">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] flex items-center gap-1 mb-1.5">
+              <ShieldCheck className="w-3 h-3 text-[#D4AF37]" />
+              My Judge Seat
             </label>
             <select
               value={judgeSlot}
               onChange={(e) => setJudgeSlot(Number(e.target.value) as JudgeSlot)}
-              className="w-full px-2.5 py-1.5 text-xs font-bold bg-slate-950 border border-slate-700 rounded-lg text-amber-300"
+              className="w-full px-2.5 py-2 text-xs font-bold bg-[#0C0D10] border border-[#262A33] rounded-[10px] text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
             >
               <option value={1}>Judge 1 (Corner)</option>
               <option value={2}>Judge 2 (Corner)</option>
@@ -530,46 +537,61 @@ export function JudgeKeypadPage() {
           </div>
         </div>
 
-        {/* ACTIVE BOUT CARD */}
-        <div className="rounded-2xl bg-[#0F1624] border border-slate-800 p-4 space-y-3">
-          {liveBout ? (
-            <>
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-300 truncate">
-                  Bout {liveBout.bout.number} · {liveBout.divisionName}
-                </span>
-                <span className="font-mono-tabular font-black text-amber-300 shrink-0">
-                  {clockLabel}
-                </span>
+        {/* LIVE ACTIVE MAT SESSION HEADER (Auto-synced from operator) */}
+        <div className="rounded-[16px] bg-[#14161B] border border-[#D4AF37]/40 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-[#D4AF37]">
+              <Radio className="w-3.5 h-3.5" />
+              {resolvedDiscipline === 'kata'
+                ? resolvedMode === 'pool_top4'
+                  ? 'Kata Pool · Points (5.0–10.0)'
+                  : resolvedMode === '1v1_flags'
+                    ? 'Kata 1v1 · Flags'
+                    : 'Kata 1v1 · Points (5.0–10.0)'
+                : wkfAutoConsensusActive
+                  ? 'Kumite · WKF Electronic Joystick (2s Sync)'
+                  : 'Kumite · Operator Confirmation Mode'}
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-[6px] text-[10px] font-bold uppercase border ${
+                isSessionLocked
+                  ? 'bg-[#DC2626]/15 border-[#DC2626]/40 text-[#FCA5A5]'
+                  : 'bg-[#1C1810] border-[#D4AF37]/45 text-[#D4AF37]'
+              }`}
+            >
+              {isSessionLocked ? 'Locked' : 'Scoring Live'}
+            </span>
+          </div>
+
+          <div className="text-xs font-semibold text-[#9CA3AF]">
+            {targetDivisionName}
+            {activeSession?.round ? ` · Round ${activeSession.round}` : ''}
+          </div>
+
+          {resolvedDiscipline === 'kata' && resolvedMode === 'pool_top4' ? (
+            <div className="rounded-[12px] bg-[#0C0D10] border border-[#262A33] px-3.5 py-3 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-[10px] bg-[#1C1810] border border-[#D4AF37]/40 flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4 text-[#D4AF37]" />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl bg-red-950/60 border border-red-800/70 px-3 py-2 flex items-center justify-between">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-extrabold text-red-300">AKA</div>
-                    <div className="text-sm font-extrabold text-white truncate">
-                      {liveBout.bout.aka?.name ?? 'TBD'}
-                    </div>
-                  </div>
-                  <span className="text-2xl font-black font-mono-tabular text-white pl-2">
-                    {liveBout.kumite?.akaScore ?? liveBout.bout.akaScore}
-                  </span>
+              <div className="min-w-0">
+                <div className="text-base font-black text-[#F5F2EB] truncate">
+                  {activeSession?.competitorName || 'Waiting for operator to select competitor…'}
                 </div>
-                <div className="rounded-xl bg-blue-950/60 border border-blue-800/70 px-3 py-2 flex items-center justify-between">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-extrabold text-blue-300">AO</div>
-                    <div className="text-sm font-extrabold text-white truncate">
-                      {liveBout.bout.ao?.name ?? 'TBD'}
-                    </div>
-                  </div>
-                  <span className="text-2xl font-black font-mono-tabular text-white pl-2">
-                    {liveBout.kumite?.aoScore ?? liveBout.bout.aoScore}
-                  </span>
+                <div className="text-xs text-[#9CA3AF] truncate">
+                  {activeSession?.dojo || 'Dojo will sync automatically'}
                 </div>
               </div>
-            </>
+            </div>
           ) : (
-            <div className="text-center py-3 text-xs text-slate-400">
-              Waiting for an active bout on {selectedMat}...
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-[10px] bg-[#0C0D10] border border-[#262A33] border-l-[3px] border-l-[#DC2626] px-3 py-2">
+                <div className="text-[10px] font-extrabold text-[#FCA5A5]">AKA · RED</div>
+                <div className="text-xs font-bold text-[#F5F2EB] truncate">{akaName}</div>
+              </div>
+              <div className="rounded-[10px] bg-[#0C0D10] border border-[#262A33] border-l-[3px] border-l-[#2563EB] px-3 py-2">
+                <div className="text-[10px] font-extrabold text-[#93C5FD]">AO · BLUE</div>
+                <div className="text-xs font-bold text-[#F5F2EB] truncate">{aoName}</div>
+              </div>
             </div>
           )}
         </div>
@@ -577,12 +599,10 @@ export function JudgeKeypadPage() {
         {/* FEEDBACK TOAST */}
         {lastFeedback && (
           <div
-            className={`rounded-xl px-4 py-2.5 text-xs font-extrabold flex items-center gap-2 border ${
-              lastFeedback.kind === 'consensus'
-                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                : lastFeedback.kind === 'err'
-                  ? 'bg-rose-950/70 border-rose-500 text-rose-200'
-                  : 'bg-blue-950/60 border-blue-500/60 text-blue-200'
+            className={`rounded-[12px] px-4 py-2.5 text-xs font-extrabold flex items-center gap-2 border ${
+              lastFeedback.kind === 'err'
+                ? 'bg-[#DC2626]/10 border-[#DC2626]/40 text-[#FCA5A5]'
+                : 'bg-[#1C1810] border-[#D4AF37]/45 text-[#D4AF37]'
             }`}
           >
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -590,231 +610,297 @@ export function JudgeKeypadPage() {
           </div>
         )}
 
-        {/* MODE SWITCH */}
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
-          <button
-            type="button"
-            onClick={() => setModeTab('kumite')}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-colors ${
-              modeTab === 'kumite'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Kumite + Hantei
-          </button>
-          <button
-            type="button"
-            onClick={() => setModeTab('kata')}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-colors ${
-              modeTab === 'kata'
-                ? 'bg-violet-600 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Kata (Points / Flags)
-          </button>
-        </div>
-
-        {modeTab === 'kumite' ? (
-          <>
-            {/* KUMITE SCORING KEYPADS */}
-            <div className="grid grid-cols-2 gap-3">
-              {/* AKA COLUMN */}
-              <div className="rounded-2xl bg-red-950/35 border border-red-800/70 p-3 space-y-2.5">
-                <div className="text-center text-xs font-black tracking-wider text-red-300 uppercase">
-                  AKA · RED
-                </div>
-                {(
-                  [
-                    { pts: 1, label: '+1 YUKO' },
-                    { pts: 2, label: '+2 WAZA-ARI' },
-                    { pts: 3, label: '+3 IPPON' },
-                  ] as const
-                ).map((btn) => (
-                  <button
-                    key={btn.pts}
-                    type="button"
-                    disabled={sending}
-                    onClick={() => void handleKumiteTap('aka', btn.pts)}
-                    className="w-full py-5 rounded-xl bg-red-600 hover:bg-red-500 active:scale-[0.98] text-white font-black text-base tracking-wide shadow-lg border border-red-400/50 transition-all disabled:opacity-60"
-                  >
-                    {btn.label}
-                  </button>
-                ))}
+        {/* ==================== KATA POINTS KEYPAD (pool_top4 | 1v1_points) ==================== */}
+        {resolvedDiscipline === 'kata' && (resolvedMode === 'pool_top4' || resolvedMode === '1v1_points') && (
+          <div className="rounded-[16px] bg-[#14161B] border border-[#262A33] p-5 space-y-4">
+            {resolvedMode === '1v1_points' && (
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setKataSide('aka')}
+                  className={`py-2.5 px-3 rounded-[10px] text-xs font-black border transition-colors truncate ${
+                    kataSide === 'aka'
+                      ? 'bg-[#DC2626] border-[#DC2626] text-white'
+                      : 'bg-[#0C0D10] border-[#262A33] text-[#9CA3AF]'
+                  }`}
+                >
+                  AKA: {akaName}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKataSide('ao')}
+                  className={`py-2.5 px-3 rounded-[10px] text-xs font-black border transition-colors truncate ${
+                    kataSide === 'ao'
+                      ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                      : 'bg-[#0C0D10] border-[#262A33] text-[#9CA3AF]'
+                  }`}
+                >
+                  AO: {aoName}
+                </button>
               </div>
+            )}
 
-              {/* AO COLUMN */}
-              <div className="rounded-2xl bg-blue-950/35 border border-blue-800/70 p-3 space-y-2.5">
-                <div className="text-center text-xs font-black tracking-wider text-blue-300 uppercase">
-                  AO · BLUE
+            {/* BIG SCORE READOUT */}
+            <div className="rounded-[14px] bg-[#0C0D10] border border-[#D4AF37]/45 py-4 px-5 flex items-center justify-between">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                  Selected Kata Score · J{judgeSlot}
                 </div>
-                {(
-                  [
-                    { pts: 1, label: '+1 YUKO' },
-                    { pts: 2, label: '+2 WAZA-ARI' },
-                    { pts: 3, label: '+3 IPPON' },
-                  ] as const
-                ).map((btn) => (
+                <div className="text-xs text-[#D4AF37] font-semibold mt-0.5 truncate max-w-[200px]">
+                  {resolvedMode === 'pool_top4'
+                    ? activeSession?.competitorName || 'Active Competitor'
+                    : kataSide === 'aka'
+                      ? `AKA · ${akaName}`
+                      : `AO · ${aoName}`}
+                </div>
+              </div>
+              <div className="text-5xl font-black font-mono-tabular text-[#D4AF37]">
+                {activeKataScore.toFixed(1)}
+              </div>
+            </div>
+
+            {/* WHOLE NUMBER QUICK-SELECT (5..10) */}
+            <div className="space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                Whole Number (5 – 10)
+              </div>
+              <div className="grid grid-cols-6 gap-2">
+                {WHOLE_NUMBERS.map((n) => (
                   <button
-                    key={btn.pts}
+                    key={n}
                     type="button"
-                    disabled={sending}
-                    onClick={() => void handleKumiteTap('ao', btn.pts)}
-                    className="w-full py-5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-[0.98] text-white font-black text-base tracking-wide shadow-lg border border-blue-400/50 transition-all disabled:opacity-60"
+                    disabled={isSessionLocked}
+                    onClick={() => {
+                      setKataWhole(n);
+                      if (n === 10) setKataDecimal(0);
+                    }}
+                    className={`py-3.5 rounded-[10px] font-black text-lg font-mono-tabular border transition-all disabled:opacity-40 ${
+                      kataWhole === n
+                        ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0C0D10]'
+                        : 'bg-[#0C0D10] border-[#262A33] text-[#F5F2EB] hover:border-[#D4AF37]/60'
+                    }`}
                   >
-                    {btn.label}
+                    {n}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* HANTEI VOTE PANEL */}
-            <div className="rounded-2xl bg-[#0F1624] border border-slate-800 p-4 space-y-3">
+            {/* DECIMAL BUTTONS (.0 – .9) */}
+            <div className="space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                Decimal (.0 – .9)
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {DECIMAL_DIGITS.map((d) => {
+                  const disabled = isSessionLocked || (kataWhole === 10 && d > 0);
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setKataDecimal(d)}
+                      className={`py-3 rounded-[10px] font-black text-base font-mono-tabular border transition-all disabled:opacity-30 ${
+                        kataDecimal === d
+                          ? 'bg-[#1C1810] border-[#D4AF37] text-[#D4AF37]'
+                          : 'bg-[#0C0D10] border-[#262A33] text-[#F5F2EB] hover:border-[#D4AF37]/50'
+                      }`}
+                    >
+                      .{d}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={sending || isSessionLocked}
+              onClick={() => void handleSubmitKataPoints()}
+              className="w-full py-4 rounded-[12px] bg-[#D4AF37] hover:bg-[#E0BD4D] disabled:opacity-45 text-[#0C0D10] font-black text-base inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <Send className="w-4 h-4" />
+              {sending ? 'Submitting…' : `Submit Kata Score (${activeKataScore.toFixed(1)})`}
+            </button>
+          </div>
+        )}
+
+        {/* ==================== KATA 1V1 FLAGS ==================== */}
+        {resolvedDiscipline === 'kata' && resolvedMode === '1v1_flags' && (
+          <div className="rounded-[16px] bg-[#14161B] border border-[#262A33] p-5 space-y-4">
+            <div className="text-xs font-extrabold text-[#D4AF37] flex items-center gap-1.5">
+              <Flag className="w-4 h-4" />
+              Select Winning Flag (Seat J{judgeSlot})
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={sending || isSessionLocked}
+                onClick={() => void handleSubmitKataFlag('aka')}
+                className={`py-8 px-3 rounded-[14px] font-black text-base transition-all disabled:opacity-45 border-2 ${
+                  myCurrentDoc?.flag === 'aka'
+                    ? 'bg-[#DC2626] border-[#FCA5A5] text-white'
+                    : 'bg-[#DC2626] hover:bg-[#B91C1C] border-[#DC2626] text-white'
+                }`}
+              >
+                <div className="text-lg">AKA (Red Flag)</div>
+                <div className="text-[11px] font-semibold opacity-90 mt-1 truncate">{akaName}</div>
+              </button>
+              <button
+                type="button"
+                disabled={sending || isSessionLocked}
+                onClick={() => void handleSubmitKataFlag('ao')}
+                className={`py-8 px-3 rounded-[14px] font-black text-base transition-all disabled:opacity-45 border-2 ${
+                  myCurrentDoc?.flag === 'ao'
+                    ? 'bg-[#2563EB] border-[#93C5FD] text-white'
+                    : 'bg-[#2563EB] hover:bg-[#1D4ED8] border-[#2563EB] text-white'
+                }`}
+              >
+                <div className="text-lg">AO (Blue Flag)</div>
+                <div className="text-[11px] font-semibold opacity-90 mt-1 truncate">{aoName}</div>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== KUMITE CALL PAD (WKF ELECTRONIC JOYSTICK / OPERATOR CONFIRM) ==================== */}
+        {resolvedDiscipline === 'kumite' && (
+          <div className="space-y-4">
+            <div className="rounded-[10px] px-3.5 py-2 text-[11px] font-semibold border bg-[#1C1810] border-[#D4AF37]/40 text-[#D4AF37]">
+              {wkfAutoConsensusActive
+                ? 'WKF Electronic Mode: 2+ judges tapping the same side & points within 2s pauses the clock, sounds the Yame buzzer, and prompts the table operator to confirm (+1/+2/+3) or dismiss.'
+                : 'Calls are sent to the main table operator for confirmation — they will not overwrite the official score automatically.'}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-[16px] bg-[#14161B] border border-[#DC2626]/40 p-3 space-y-2.5">
+                <div className="text-center text-xs font-black tracking-wider text-[#FCA5A5] uppercase truncate">
+                  AKA · {akaName}
+                </div>
+                {([1, 2, 3] as JudgePointValue[]).map((pts) => (
+                  <button
+                    key={pts}
+                    type="button"
+                    disabled={sending || isSessionLocked}
+                    onClick={() => void handleKumiteCall('aka', pts)}
+                    className="w-full py-4 rounded-[10px] bg-[#DC2626] hover:bg-[#B91C1C] active:scale-[0.98] text-white font-black text-sm tracking-wide transition-all disabled:opacity-45"
+                  >
+                    +{pts} {pts === 3 ? 'IPPON' : pts === 2 ? 'WAZA-ARI' : 'YUKO'}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={sending || isSessionLocked}
+                  onClick={() => void handleKumitePenaltyCall('aka')}
+                  className="w-full py-2.5 rounded-[10px] bg-[#0C0D10] hover:bg-[#DC2626]/15 border border-[#DC2626]/50 text-[#FCA5A5] font-extrabold text-xs transition-colors disabled:opacity-45"
+                >
+                  Call Chui (AKA)
+                </button>
+              </div>
+
+              <div className="rounded-[16px] bg-[#14161B] border border-[#2563EB]/40 p-3 space-y-2.5">
+                <div className="text-center text-xs font-black tracking-wider text-[#93C5FD] uppercase truncate">
+                  AO · {aoName}
+                </div>
+                {([1, 2, 3] as JudgePointValue[]).map((pts) => (
+                  <button
+                    key={pts}
+                    type="button"
+                    disabled={sending || isSessionLocked}
+                    onClick={() => void handleKumiteCall('ao', pts)}
+                    className="w-full py-4 rounded-[10px] bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.98] text-white font-black text-sm tracking-wide transition-all disabled:opacity-45"
+                  >
+                    +{pts} {pts === 3 ? 'IPPON' : pts === 2 ? 'WAZA-ARI' : 'YUKO'}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={sending || isSessionLocked}
+                  onClick={() => void handleKumitePenaltyCall('ao')}
+                  className="w-full py-2.5 rounded-[10px] bg-[#0C0D10] hover:bg-[#2563EB]/15 border border-[#2563EB]/50 text-[#93C5FD] font-extrabold text-xs transition-colors disabled:opacity-45"
+                >
+                  Call Chui (AO)
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-[16px] bg-[#14161B] border border-[#262A33] p-4 space-y-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
+                <span className="font-extrabold text-[#D4AF37] flex items-center gap-1.5">
                   <Award className="w-4 h-4" />
-                  Hantei Decision Vote (Seat J{judgeSlot})
+                  Hantei Decision (Seat J{judgeSlot})
                 </span>
-                <span className="font-mono-tabular text-slate-400">
-                  {hanteiVotes.filter((v) => v.tatami === selectedMat).length}/5 votes in
+                <span className="font-mono-tabular text-[#9CA3AF]">
+                  {matScores.filter((s) => s.hantei).length}/5 votes
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
+                  disabled={sending || isSessionLocked}
                   onClick={() => void handleHanteiTap('aka')}
-                  className={`py-3 rounded-xl font-black text-sm border transition-all ${
-                    myHanteiVote === 'aka'
-                      ? 'bg-red-600 border-red-300 text-white ring-2 ring-red-400'
-                      : 'bg-red-950/40 border-red-800/70 text-red-200 hover:bg-red-900/50'
+                  className={`py-3 rounded-[10px] font-black text-sm border transition-all disabled:opacity-45 ${
+                    myCurrentDoc?.hantei === 'aka'
+                      ? 'bg-[#DC2626] border-[#DC2626] text-white'
+                      : 'bg-[#0C0D10] border-[#DC2626]/40 text-[#FCA5A5]'
                   }`}
                 >
                   Hantei AKA
                 </button>
                 <button
                   type="button"
+                  disabled={sending || isSessionLocked}
                   onClick={() => void handleHanteiTap('ao')}
-                  className={`py-3 rounded-xl font-black text-sm border transition-all ${
-                    myHanteiVote === 'ao'
-                      ? 'bg-blue-600 border-blue-300 text-white ring-2 ring-blue-400'
-                      : 'bg-blue-950/40 border-blue-800/70 text-blue-200 hover:bg-blue-900/50'
+                  className={`py-3 rounded-[10px] font-black text-sm border transition-all disabled:opacity-45 ${
+                    myCurrentDoc?.hantei === 'ao'
+                      ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                      : 'bg-[#0C0D10] border-[#2563EB]/40 text-[#93C5FD]'
                   }`}
                 >
                   Hantei AO
                 </button>
               </div>
             </div>
-
-            {/* RECENT PANEL ACTIVITY */}
-            {(recentConsensuses.length > 0 || recentTapsForMat.length > 0) && (
-              <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2 text-[11px]">
-                <div className="font-bold text-slate-400 uppercase tracking-wider">
-                  Live Mat Sync Feed
-                </div>
-                {recentConsensuses.map((c) => (
-                  <div
-                    key={c.id}
-                    className="px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-700/60 text-emerald-200 font-bold"
-                  >
-                    2s Sync Confirmed: J{c.judgeSlots.join(' + J')} → {c.side.toUpperCase()} +{c.points}
-                  </div>
-                ))}
-                <div className="flex flex-wrap gap-1.5">
-                  {recentTapsForMat.map((t) => (
-                    <span
-                      key={t.id}
-                      className={`px-2 py-0.5 rounded font-mono-tabular font-bold border ${
-                        t.side === 'aka'
-                          ? 'bg-red-950/50 border-red-800 text-red-200'
-                          : 'bg-blue-950/50 border-blue-800 text-blue-200'
-                      }`}
-                    >
-                      J{t.judgeSlot}: {t.side.toUpperCase()} +{t.points}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-          </>
-        ) : (
-          /* KATA MODE */
-          <div className="space-y-4">
-            <form
-              onSubmit={handleSendKataScore}
-              className="rounded-2xl bg-[#0F1624] border border-slate-800 p-4 space-y-3"
-            >
-              <div className="text-xs font-extrabold text-violet-300">
-                Kata Point Score (Seat J{judgeSlot})
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setKataSide('aka')}
-                  className={`py-2 rounded-lg text-xs font-extrabold border ${
-                    kataSide === 'aka'
-                      ? 'bg-red-600 border-red-400 text-white'
-                      : 'bg-slate-900 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  AKA (Red)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setKataSide('ao')}
-                  className={`py-2 rounded-lg text-xs font-extrabold border ${
-                    kataSide === 'ao'
-                      ? 'bg-blue-600 border-blue-400 text-white'
-                      : 'bg-slate-900 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  AO (Blue)
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  maxLength={4}
-                  value={kataScoreInput}
-                  onChange={(e) => setKataScoreInput(e.target.value.replace(/[^\d.]/g, ''))}
-                  placeholder="Enter 85 for 8.5"
-                  className="flex-1 px-4 py-3 text-lg font-mono-tabular font-black text-center bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-violet-400"
-                />
-                <button
-                  type="submit"
-                  className="px-5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
-                >
-                  <Send className="w-4 h-4" />
-                  Send
-                </button>
-              </div>
-            </form>
-
-            <div className="rounded-2xl bg-[#0F1624] border border-slate-800 p-4 space-y-3">
-              <div className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
-                <Flag className="w-4 h-4" />
-                Kata Flag Decision (Seat J{judgeSlot})
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => void handleSendKataFlag('aka')}
-                  className="py-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-sm border border-red-400/60"
-                >
-                  AKA Red Flag
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSendKataFlag('ao')}
-                  className="py-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm border border-blue-400/60"
-                >
-                  AO Blue Flag
-                </button>
-              </div>
-            </div>
           </div>
         )}
+
+        {/* LIVE PANEL STATUS (ALL 5 JUDGES ON THIS MAT) */}
+        <div className="rounded-[16px] bg-[#14161B] border border-[#262A33] p-3.5 space-y-2">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+            Live Mat {matNumber} Panel · {matScores.length}/5 Submitted
+          </div>
+          <div className="grid grid-cols-5 gap-2">
+            {([1, 2, 3, 4, 5] as JudgeSlot[]).map((slot) => {
+              const docForSlot = matScores.find((d) => d.judgeId === slot);
+              const isMe = slot === judgeSlot;
+              return (
+                <div
+                  key={slot}
+                  className={`rounded-[8px] border px-1.5 py-2 text-center ${
+                    docForSlot
+                      ? 'bg-[#1C1810] border-[#D4AF37]/50 text-[#D4AF37]'
+                      : isMe
+                        ? 'bg-[#0C0D10] border-[#D4AF37]/30 text-[#F5F2EB]'
+                        : 'bg-[#0C0D10] border-[#262A33] text-[#6B7280]'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold">J{slot}</div>
+                  <div className="text-[11px] font-mono-tabular font-black mt-0.5 truncate">
+                    {docForSlot
+                      ? docForSlot.flag
+                        ? docForSlot.flag.toUpperCase()
+                        : docForSlot.call
+                          ? docForSlot.call.replace(/\s.*/, '')
+                          : typeof docForSlot.score === 'number'
+                            ? docForSlot.score.toFixed(1)
+                            : 'IN'
+                      : '—'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </main>
     </div>
   );

@@ -13,6 +13,7 @@ export interface SqliteDatabaseLike {
   exec(sql: string): void;
   prepare(sql: string): SqliteStatementLike;
   transaction<T extends (...args: never[]) => unknown>(fn: T): T;
+  close(): void;
 }
 
 export function openSqliteDatabase(dbPath: string): SqliteDatabaseLike {
@@ -24,6 +25,7 @@ export function openSqliteDatabase(dbPath: string): SqliteDatabaseLike {
     const { DatabaseSync } = require('node:sqlite') as {
       DatabaseSync: new (p: string) => {
         exec(sql: string): void;
+        close(): void;
         prepare(sql: string): {
           run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
           get(...params: unknown[]): unknown;
@@ -73,6 +75,9 @@ export function openSqliteDatabase(dbPath: string): SqliteDatabaseLike {
             throw err;
           }
         }) as T;
+      },
+      close() {
+        nativeDb.close();
       },
     };
   }

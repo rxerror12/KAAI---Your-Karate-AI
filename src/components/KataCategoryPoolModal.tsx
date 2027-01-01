@@ -21,8 +21,19 @@ import {
   publishLiveArena,
   type LiveArenaKataPoolState,
 } from '../utils/arenaSync';
+import { auth, getActiveCloudTournamentId } from '../lib/firebase';
+import {
+  calcTrimmedKataTotal,
+  clearFirestoreJudgeScoresForMat,
+  normalizeMatNumber,
+  publishActiveMatSession,
+  subscribeFirestoreJudgeScores,
+  type FirestoreJudgeScoreDoc,
+} from '../utils/judgeSync';
+import { recordJudgeAnalyticsEvent } from '../utils/judgeAnalytics';
 import { announcePlayerName, playTimeUpBuzzer, warmUpAudioContext } from '../utils/audio';
 import { analyzeKataPoolStandings, calcKataTotal } from '../utils/tournament';
+import { resolveWorkspaceUid } from '../utils/workspaceRoles';
 import { ArenaDisplayModal } from './ArenaDisplayModal';
 
 interface KataCategoryPoolModalProps {
@@ -51,6 +62,8 @@ interface CategoryCompetitor {
   id: string;
   name: string;
   dojo: string;
+  isTeam?: boolean;
+  teamMembers?: string[];
 }
 
 function parseWkfScore(val: string): number | null {
@@ -93,6 +106,7 @@ export function KataCategoryPoolModal({
   const [rosterFilter, setRosterFilter] = useState<'all' | 'pending' | 'scored'>('all');
   const [saving, setSaving] = useState(false);
   const [poolArenaDisplayOpen, setPoolArenaDisplayOpen] = useState(false);
+  const [cloudJudgeScores, setCloudJudgeScores] = useState<FirestoreJudgeScoreDoc[]>([]);
 
   const judgeInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const round2InputRefs = useRef<Array<HTMLInputElement | null>>([]);
@@ -101,7 +115,18 @@ export function KataCategoryPoolModal({
   const lastAthleteInitKeyRef = useRef<string>('__CLOSED__');
 
   useEffect(() => {
-    if (!open) setPoolArenaDisplayOpen(false);
+    if (!open) {
+      setPoolArenaDisplayOpen(false);
+      setCloudJudgeScores([]);
+      return;
+    }
+    const ownerUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    const tournamentId = getActiveCloudTournamentId();
+    if (!ownerUid || !tournamentId) return;
+    const unsub = subscribeFirestoreJudgeScores(ownerUid, tournamentId, (scores) => {
+      setCloudJudgeScores(scores);
+    });
+    return () => unsub();
   }, [open]);
 
   // Sync initialBracketId only when modal opens or initialBracketId prop changes
@@ -140,14 +165,36 @@ export function KataCategoryPoolModal({
         a.kataDivision === activeBracket.divisionName,
     );
     if (divisionAthletes.length > 0) {
-      return divisionAthletes.map((a) => ({ id: a.id, name: a.name, dojo: a.dojo }));
+      return divisionAthletes.map((a) => ({
+        id: a.id,
+        name: a.name,
+        dojo: a.dojo,
+        isTeam: Boolean(a.isTeam),
+        teamMembers: a.teamMembers,
+      }));
     }
 
     const fallback = new Map<string, CategoryCompetitor>();
     for (const round of activeBracket.rounds) {
       for (const bout of round) {
-        if (bout.aka && !bout.aka.isBye) fallback.set(bout.aka.id, bout.aka);
-        if (bout.ao && !bout.ao.isBye) fallback.set(bout.ao.id, bout.ao);
+        if (bout.aka && !bout.aka.isBye) {
+          fallback.set(bout.aka.id, {
+            id: bout.aka.id,
+            name: bout.aka.name,
+            dojo: bout.aka.dojo,
+            isTeam: Boolean(bout.aka.isTeam),
+            teamMembers: bout.aka.teamMembers,
+          });
+        }
+        if (bout.ao && !bout.ao.isBye) {
+          fallback.set(bout.ao.id, {
+            id: bout.ao.id,
+            name: bout.ao.name,
+            dojo: bout.ao.dojo,
+            isTeam: Boolean(bout.ao.isTeam),
+            teamMembers: bout.ao.teamMembers,
+          });
+        }
       }
     }
     return Array.from(fallback.values());
@@ -447,6 +494,7 @@ export function KataCategoryPoolModal({
     publishLiveArena({
       updatedAt: Date.now(),
       mode: 'kata',
+      matNumber: normalizeMatNumber(activeBracket.tatami),
       bout: livePoolBout,
       divisionName: `${activeBracket.divisionName} · Category Pool`,
       roundLabel:
@@ -466,6 +514,46 @@ export function KataCategoryPoolModal({
     hasUnresolvedTies,
     activeOrderNumber,
     categoryCompetitors.length,
+  ]);
+
+  const activeMatNumber = normalizeMatNumber(activeBracket?.tatami);
+
+  // Sync active Kata Pool competitor to instant local OBS bus & Firestore activeMatSessions/mat_{matNumber}
+  useEffect(() => {
+    if (!open || !activeBracket || !activeCompetitor) return;
+    const ownerUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    const tournamentId = getActiveCloudTournamentId();
+    void publishActiveMatSession(
+      ownerUid,
+      tournamentId,
+      activeMatNumber,
+      {
+        discipline: 'kata',
+        mode: 'pool_top4',
+        divisionId: activeBracket.id,
+        divisionName: activeBracket.divisionName,
+        boutId: null,
+        competitorId: activeCompetitor.id,
+        competitorName: activeCompetitor.name,
+        dojo: activeCompetitor.dojo || 'Independent',
+        akaName: activeCompetitor.name,
+        aoName: '',
+        kataTotal: activeTrimmedTotal > 0 ? activeTrimmedTotal : undefined,
+        kataJudgeScores: parsedJudgeScores,
+        round: showRound2Panel ? 2 : 1,
+        status: saving ? 'locked' : 'scoring',
+      },
+      { localOnly: !ownerUid || !tournamentId },
+    );
+  }, [
+    open,
+    activeBracket,
+    activeCompetitor,
+    activeMatNumber,
+    activeTrimmedTotal,
+    judgeInputs,
+    showRound2Panel,
+    saving,
   ]);
 
   if (!open) return null;
@@ -634,6 +722,35 @@ export function KataCategoryPoolModal({
         categoryCompetitors.length > 0 &&
         categoryCompetitors.every((c) => Boolean(nextPoolSnapshot[c.id]));
 
+      // Log Kata 5-judge spread & deviation for Referee Calibration Analytics
+      void recordJudgeAnalyticsEvent(
+        {
+          kind: 'kata_scores',
+          matNumber: activeMatNumber,
+          divisionName: activeBracket.divisionName,
+          boutId: null,
+          competitorLabel: activeCompetitor.name,
+          kataScores: parsedJudgeScores,
+          kataTotal: activeTrimmedTotal,
+          kataSide: 'pool',
+        },
+        {
+          ownerUid: resolveWorkspaceUid(auth.currentUser?.uid) || undefined,
+          tournamentId: getActiveCloudTournamentId(),
+        },
+      );
+
+      // Clear remote judge submissions for this mat once the operator confirms & saves
+      const wsUid = resolveWorkspaceUid(auth.currentUser?.uid);
+      if (wsUid) {
+        void clearFirestoreJudgeScoresForMat(
+          wsUid,
+          getActiveCloudTournamentId(),
+          activeMatNumber,
+          cloudJudgeScores,
+        );
+      }
+
       if (advanceToNext) {
         const currIdx = categoryCompetitors.findIndex((c) => c.id === activeCompetitor.id);
         const afterCurr = currIdx >= 0 ? categoryCompetitors.slice(currIdx + 1) : categoryCompetitors;
@@ -735,33 +852,38 @@ export function KataCategoryPoolModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 md:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/45 dark:bg-black/80 backdrop-blur-[2px] p-3 md:p-5"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="kata-pool-modal-title"
-        className="w-full max-w-7xl h-[92vh] max-h-[92vh] rounded-2xl bg-[#0D1322] border border-slate-700/80 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-7xl h-[92vh] max-h-[92vh] rounded-[20px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] shadow-[0_24px_60px_rgba(39,37,31,0.18)] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* TOP BAR */}
-        <div className="px-5 py-4 bg-[#111827] border-b border-slate-800 flex flex-wrap items-center justify-between gap-4 shrink-0">
+        <div className="px-5 py-4 bg-[#FFFFFF] dark:bg-[#161616] border-b border-[#EEE9E0] dark:border-[#1B1A17] flex flex-wrap items-center justify-between gap-4 shrink-0">
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
-              <h2 id="kata-pool-modal-title" className="text-lg md:text-xl font-extrabold text-white">
+              <h2 id="kata-pool-modal-title" className="text-lg md:text-xl font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                 Kata Category Pool Scorer
               </h2>
-              <span className="px-2.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[11px] font-extrabold uppercase font-mono-tabular">
+              {(activeBracket?.isTeam || /\bteam\b/i.test(activeBracket?.divisionName ?? '')) && (
+                <span className="px-2.5 py-0.5 rounded-[8px] bg-[#D4AF37]/20 border border-[#D4AF37]/50 text-[#8A692B] dark:text-[#D4AF37] text-[11px] font-extrabold uppercase">
+                  Team Kata
+                </span>
+              )}
+              <span className="px-2.5 py-0.5 rounded-[8px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/45 text-[#8A692B] dark:text-[#DFBE76] text-[11px] font-extrabold uppercase font-mono-tabular">
                 Main Kata System · Live Top 4
               </span>
               {activeBracket && (
-                <span className="px-2.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-xs font-mono-tabular font-bold">
+                <span className="px-2.5 py-0.5 rounded-[8px] bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] text-xs font-mono-tabular font-bold">
                   {scoredCount} / {categoryCompetitors.length} Scored
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
               Select a competitor on the left, enter J1–J5 (type 2 digits like &ldquo;85&rdquo; → 8.5 to auto-jump), then save to update Top 4 and advance.
             </p>
           </div>
@@ -774,7 +896,7 @@ export function KataCategoryPoolModal({
                 setSelectedBracketId(e.target.value);
                 setSelectedAthleteId('');
               }}
-              className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white font-bold focus:outline-none focus:border-amber-400 min-w-[240px]"
+              className="px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-xs text-[#27251F] dark:text-[#F5F2EB] font-bold focus:outline-none focus:border-[#B9954D] min-w-[240px]"
             >
               {kataBrackets.map((br) => {
                 const brScored = Object.keys(br.kataPoolScores ?? {}).length;
@@ -790,9 +912,9 @@ export function KataCategoryPoolModal({
               type="button"
               onClick={() => setPoolArenaDisplayOpen(true)}
               disabled={!livePoolBout || !liveKataPoolState}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-200 bg-amber-950/60 hover:bg-amber-900/70 disabled:opacity-45 border border-amber-600/70 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#8A692B] dark:text-[#DFBE76] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] disabled:opacity-45 border border-[#B9954D]/45 rounded-[10px] transition-colors whitespace-nowrap"
             >
-              <Tv className="w-3.5 h-3.5 text-amber-400" />
+              <Tv className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
               Arena Display
             </button>
 
@@ -804,9 +926,9 @@ export function KataCategoryPoolModal({
                 e.preventDefault();
                 openArenaSpectatorWindow();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-200 bg-blue-950/60 hover:bg-blue-900/70 border border-blue-800 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#4776AD] dark:text-[#75ACE8] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors whitespace-nowrap"
             >
-              <ExternalLink className="w-3.5 h-3.5 text-blue-400" />
+              <ExternalLink className="w-3.5 h-3.5 text-[#4776AD] dark:text-[#75ACE8]" />
               Arena TV
             </a>
 
@@ -814,7 +936,7 @@ export function KataCategoryPoolModal({
               type="button"
               onClick={onClose}
               aria-label="Close modal"
-              className="p-2 text-slate-400 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors"
+              className="p-2 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -822,32 +944,32 @@ export function KataCategoryPoolModal({
         </div>
 
         {/* BIG-SCREEN 3-COLUMN WORKSPACE */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-800 overflow-y-auto lg:overflow-hidden">
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#E8E2D8] dark:divide-[#22201D] overflow-y-auto lg:overflow-hidden">
           {/* COLUMN 1: COMPETITOR ROSTER SELECTOR (3 cols) */}
-          <div className="lg:col-span-3 flex flex-col min-h-[260px] lg:min-h-0 bg-[#0F1627]">
-            <div className="p-3.5 border-b border-slate-800 space-y-2.5 shrink-0">
+          <div className="lg:col-span-3 flex flex-col min-h-[260px] lg:min-h-0 bg-[#F7F4ED] dark:bg-[#000000]">
+            <div className="p-3.5 border-b border-[#E8E2D8] dark:border-[#22201D] space-y-2.5 shrink-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-amber-400" />
+                <span className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
                   1. Select Competitor
                 </span>
-                <span className="text-[11px] font-mono-tabular text-slate-400">
+                <span className="text-[11px] font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
                   {categoryCompetitors.length} total
                 </span>
               </div>
 
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-[#A09A90] dark:text-[#787268] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search athlete or dojo..."
-                  className="w-full pl-8 pr-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  className="w-full pl-8 pr-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-xs text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-950 border border-slate-800">
+              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-[10px] bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D]">
                 {(
                   [
                     { id: 'all', label: `All (${categoryCompetitors.length})` },
@@ -859,10 +981,10 @@ export function KataCategoryPoolModal({
                     key={tab.id}
                     type="button"
                     onClick={() => setRosterFilter(tab.id)}
-                    className={`py-1 px-1 text-[11px] font-bold rounded transition-colors ${
+                    className={`py-1 px-1 text-[11px] font-bold rounded-[8px] transition-colors ${
                       rosterFilter === tab.id
-                        ? 'bg-amber-400 text-slate-950'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] shadow-sm'
+                        : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                     }`}
                   >
                     {tab.label}
@@ -873,7 +995,7 @@ export function KataCategoryPoolModal({
 
             <div className="flex-1 overflow-y-auto scrollbar-thin p-2.5 space-y-1.5">
               {filteredCompetitors.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500">
+                <div className="py-10 text-center text-xs text-[#A09A90] dark:text-[#787268]">
                   No competitors match this filter.
                 </div>
               ) : (
@@ -888,30 +1010,33 @@ export function KataCategoryPoolModal({
                       key={comp.id}
                       type="button"
                       onClick={() => setSelectedAthleteId(comp.id)}
-                      className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                      className={`w-full text-left px-3 py-2.5 rounded-[12px] border transition-all flex items-center justify-between gap-2 ${
                         isSelected
-                          ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/50'
+                          ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] ring-1 ring-[#B9954D]/35'
                           : saved
-                            ? 'bg-slate-900/70 border-emerald-800/50 hover:border-slate-600'
-                            : 'bg-slate-900/40 border-slate-800 hover:border-slate-600'
+                            ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#32835C]/35 hover:border-[#B9954D]/60'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] hover:border-[#D8D0C2]'
                       }`}
                     >
                       <div className="min-w-0 flex items-center gap-2.5">
                         <span
-                          className={`w-6 h-6 rounded-md flex items-center justify-center text-[11px] font-mono-tabular font-extrabold shrink-0 ${
+                          className={`w-6 h-6 rounded-[8px] flex items-center justify-center text-[11px] font-mono-tabular font-extrabold shrink-0 ${
                             isSelected
-                              ? 'bg-amber-400 text-slate-950'
-                              : 'bg-slate-800 text-slate-300'
+                              ? 'bg-[#B9954D] text-white'
+                              : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298]'
                           }`}
                         >
                           {orderIdx}
                         </span>
                         <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-white truncate">
+                          <div className="text-xs font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate">
                             {comp.name}
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate">
+                          <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">
                             {comp.dojo || 'Independent'}
+                            {comp.isTeam && comp.teamMembers && comp.teamMembers.length > 0
+                              ? ` · ${comp.teamMembers.length} athletes`
+                              : ''}
                           </div>
                         </div>
                       </div>
@@ -919,28 +1044,28 @@ export function KataCategoryPoolModal({
                       <div className="text-right shrink-0">
                         {saved ? (
                           <div>
-                            <div className="text-xs font-extrabold font-mono-tabular text-emerald-300">
+                            <div className="text-xs font-extrabold font-mono-tabular text-[#32835C] dark:text-[#4BC489]">
                               {saved.totalScore.toFixed(1)}
                               {typeof saved.round2TotalScore === 'number' && saved.round2TotalScore > 0
                                 ? ` · R2 ${saved.round2TotalScore.toFixed(1)}`
                                 : ''}
                             </div>
                             {analysisById[comp.id]?.isUnresolvedTie ? (
-                              <div className="text-[10px] font-bold text-orange-300">
+                              <div className="text-[10px] font-bold text-[#9C6C22] dark:text-[#EAB354]">
                                 {analysisById[comp.id]?.hasRound2
                                   ? 'R2 Saved · Waiting'
                                   : 'TIED · R2 Needed'}
                               </div>
                             ) : (
                               rank && (
-                                <div className="text-[10px] font-bold text-amber-300">
+                                <div className="text-[10px] font-bold text-[#8A692B] dark:text-[#DFBE76]">
                                   Rank #{rank}
                                 </div>
                               )
                             )}
                           </div>
                         ) : (
-                          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-semibold">
+                          <span className="px-2 py-0.5 rounded-[6px] bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298] text-[10px] font-semibold">
                             Pending
                           </span>
                         )}
@@ -953,12 +1078,12 @@ export function KataCategoryPoolModal({
           </div>
 
           {/* COLUMN 2: SELECTED COMPETITOR SCORING STAGE (5 cols) */}
-          <div className="lg:col-span-5 flex flex-col justify-between p-5 md:p-6 bg-[#0B0F19] overflow-y-auto scrollbar-thin">
+          <div className="lg:col-span-5 flex flex-col justify-between p-5 md:p-6 bg-[#FFFDF9] dark:bg-[#111111] overflow-y-auto scrollbar-thin">
             {activeCompetitor ? (
               <div className="space-y-6">
                 {/* Active Player Card */}
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#8A692B] dark:text-[#DFBE76]">
                     2. Enter Judge Scores
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -966,48 +1091,55 @@ export function KataCategoryPoolModal({
                       type="button"
                       onClick={() => selectRelativeCompetitor(-1)}
                       title="Previous competitor"
-                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300"
+                      className="p-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] transition-colors"
                     >
                       <ChevronLeft className="w-4 h-4" />
                     </button>
-                    <span className="text-xs font-mono-tabular text-slate-300 px-2">
+                    <span className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298] px-2">
                       {activeQueueIndex + 1} / {categoryCompetitors.length}
                     </span>
                     <button
                       type="button"
                       onClick={() => selectRelativeCompetitor(1)}
                       title="Next competitor"
-                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300"
+                      className="p-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] transition-colors"
                     >
                       <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
 
-                <div className="rounded-2xl bg-gradient-to-br from-slate-900 to-[#131C31] border border-slate-700/80 p-5">
+                <div className="rounded-[16px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-5 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px] font-mono-tabular font-bold">
+                        <span className="px-2 py-0.5 rounded-[8px] bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298] text-[11px] font-mono-tabular font-bold">
                           Competitor #{activeQueueIndex + 1}
                         </span>
                         {activeSavedEntry ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/60 text-emerald-300 text-[11px] font-bold">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[#32835C]/10 border border-[#32835C]/30 text-[#32835C] dark:text-[#4BC489] text-[11px] font-bold">
                             <UserCheck className="w-3 h-3" />
                             Scored {activeCurrentRank ? `· Rank #${activeCurrentRank}` : ''}
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[11px] font-bold">
+                          <span className="px-2 py-0.5 rounded-[8px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/40 text-[#9C6C22] dark:text-[#EAB354] text-[11px] font-bold">
                             Awaiting Score
                           </span>
                         )}
                       </div>
-                      <h3 className="text-2xl md:text-3xl font-extrabold text-white tracking-tight mt-2 truncate">
+                      <h3 className="text-2xl md:text-3xl font-extrabold text-[#27251F] dark:text-[#F5F2EB] tracking-tight mt-2 truncate">
                         {activeCompetitor.name}
                       </h3>
-                      <p className="text-sm text-slate-300 mt-0.5">
+                      <p className="text-sm text-[#716D65] dark:text-[#A8A298] mt-0.5">
                         {activeCompetitor.dojo || 'Independent'}
                       </p>
+                      {(activeCompetitor.isTeam || (activeCompetitor.teamMembers?.length ?? 0) > 0) &&
+                        activeCompetitor.teamMembers &&
+                        activeCompetitor.teamMembers.length > 0 && (
+                          <div className="mt-1.5 text-xs text-[#6E531F] dark:text-[#DFBE76] font-medium">
+                            Squad ({activeCompetitor.teamMembers.length}): {activeCompetitor.teamMembers.join(', ')}
+                          </div>
+                        )}
                     </div>
 
                     <button
@@ -1020,7 +1152,7 @@ export function KataCategoryPoolModal({
                         )
                       }
                       title="Announce player name with Indian pronunciation"
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition-colors shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-[#B9954D] hover:bg-[#A7833D] text-white text-xs font-extrabold transition-colors shrink-0"
                     >
                       <Volume2 className="w-4 h-4" />
                       Call Out (IN)
@@ -1030,7 +1162,7 @@ export function KataCategoryPoolModal({
 
                 {/* 5 LARGE JUDGE INPUTS */}
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
+                  <div className="flex items-center justify-between text-xs text-[#716D65] dark:text-[#A8A298]">
                     <span>WKF 5-Judge Panel (0.0 – 10.0)</span>
                     <span className="font-mono-tabular">
                       {validJudgeCount === 5
@@ -1039,70 +1171,183 @@ export function KataCategoryPoolModal({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-5 gap-2.5">
-                    {Array.from({ length: 5 }, (_, jIdx) => {
-                      const isDropped = droppedIndices.has(jIdx);
-                      return (
-                        <div
-                          key={jIdx}
-                          className={`rounded-xl border p-2.5 text-center transition-all ${
-                            isDropped
-                              ? 'bg-slate-900/40 border-slate-800 opacity-65'
-                              : 'bg-slate-900/90 border-slate-700 focus-within:border-amber-400'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between text-[11px] font-mono-tabular mb-1.5">
-                            <span className="font-bold text-slate-400">J{jIdx + 1}</span>
-                            {isDropped && (
-                              <span className="text-[9px] font-bold text-rose-400 uppercase">
-                                Drop
-                              </span>
-                            )}
-                          </div>
-                          <input
-                            ref={(el) => {
-                              judgeInputRefs.current[jIdx] = el;
-                            }}
-                            type="text"
-                            inputMode="decimal"
-                            maxLength={4}
-                            value={judgeInputs[jIdx]}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) => handleJudgeChange(jIdx, e.target.value)}
-                            onBlur={(e) => handleJudgeBlur(jIdx, e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                if (jIdx < 4) {
-                                  judgeInputRefs.current[jIdx + 1]?.focus();
-                                } else {
-                                  void handleSaveCompetitor(true);
-                                }
-                              }
-                            }}
-                            placeholder="0.0"
-                            aria-label={`Judge ${jIdx + 1} score`}
-                            className={`w-full py-2.5 px-1 bg-slate-950 border border-slate-700/80 rounded-lg text-center text-xl md:text-2xl font-extrabold font-mono-tabular focus:outline-none focus:border-amber-400 ${
-                              isDropped ? 'text-slate-400 line-through' : 'text-white'
-                            }`}
-                          />
-                        </div>
+                  {(() => {
+                    const liveForActive = cloudJudgeScores.filter(
+                      (s) =>
+                        s.matNumber === activeMatNumber &&
+                        s.discipline === 'kata' &&
+                        (s.mode === 'kata_pool' || s.mode === 'kata_points') &&
+                        typeof s.score === 'number' &&
+                        (!s.competitorId || !activeCompetitor || s.competitorId === activeCompetitor.id),
+                    );
+                    const liveBySlot: Array<number | null> = Array(5).fill(null);
+                    for (const s of liveForActive) {
+                      if (typeof s.score === 'number' && s.judgeId >= 1 && s.judgeId <= 5) {
+                        liveBySlot[s.judgeId - 1] = s.score;
+                      }
+                    }
+                    const liveCalc = calcTrimmedKataTotal(liveBySlot);
+                    const applyLiveCloudScores = () => {
+                      const next = [...judgeInputs];
+                      for (let i = 0; i < 5; i++) {
+                        if (typeof liveBySlot[i] === 'number') {
+                          next[i] = (liveBySlot[i] as number).toFixed(1);
+                        }
+                      }
+                      setJudgeInputs(next);
+                      onNotify(
+                        `Loaded ${liveCalc.validCount} live judge score${liveCalc.validCount === 1 ? '' : 's'} into inputs. Click Confirm & Save Score to record.`,
+                        'info',
                       );
-                    })}
-                  </div>
+                    };
+                    return (
+                      <>
+                        <div className="rounded-[12px] bg-[#14161B] border border-[#D4AF37]/40 px-3.5 py-2.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-[#D4AF37] font-bold font-mono-tabular">
+                              Remote Judges (Tatami {activeMatNumber}): {liveCalc.validCount}/5 submitted
+                              {liveCalc.validCount >= 3
+                                ? ` · Live Total ${liveCalc.trimmedTotal.toFixed(1)}${liveCalc.validCount === 5 ? ' (Hi/Lo dropped)' : ''}`
+                                : ''}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={liveCalc.validCount === 0}
+                                onClick={applyLiveCloudScores}
+                                className="px-2.5 py-1 rounded-[8px] bg-[#D4AF37] hover:bg-[#E0BD4D] disabled:opacity-40 text-[#0C0D10] font-bold text-[11px] transition-colors"
+                              >
+                                Load Live Scores
+                              </button>
+                              <button
+                                type="button"
+                                disabled={liveCalc.validCount === 0}
+                                onClick={() => {
+                                  const wsUid = resolveWorkspaceUid(auth.currentUser?.uid);
+                                  if (!wsUid) return;
+                                  void clearFirestoreJudgeScoresForMat(
+                                    wsUid,
+                                    getActiveCloudTournamentId(),
+                                    activeMatNumber,
+                                    cloudJudgeScores,
+                                  );
+                                }}
+                                className="px-2 py-1 rounded-[8px] bg-[#0C0D10] hover:bg-[#1C1F26] disabled:opacity-40 text-[#9CA3AF] border border-[#262A33] font-semibold text-[11px] transition-colors"
+                              >
+                                Clear Live
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-5 gap-2">
+                            {[0, 1, 2, 3, 4].map((idx) => {
+                              const val = liveBySlot[idx];
+                              const dropped = liveCalc.droppedIndices.has(idx);
+                              return (
+                                <div
+                                  key={idx}
+                                  className={`rounded-[8px] border px-2 py-1.5 text-center font-mono-tabular ${
+                                    val !== null
+                                      ? dropped
+                                        ? 'bg-[#0C0D10] border-[#262A33] text-[#6B7280] line-through'
+                                        : 'bg-[#1C1810] border-[#D4AF37]/50 text-[#D4AF37]'
+                                      : 'bg-[#0C0D10] border-[#262A33] text-[#6B7280]'
+                                  }`}
+                                >
+                                  <div className="text-[9px] font-bold">
+                                    J{idx + 1}
+                                    {val !== null && dropped ? ' DROP' : ''}
+                                  </div>
+                                  <div className="text-xs font-black">
+                                    {val !== null ? val.toFixed(1) : '—'}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-5 gap-2.5">
+                          {Array.from({ length: 5 }, (_, jIdx) => {
+                            const isDropped = droppedIndices.has(jIdx);
+                            const liveVal = liveBySlot[jIdx];
+                            return (
+                              <div
+                                key={jIdx}
+                                className={`rounded-[12px] border p-2.5 text-center transition-all ${
+                                  isDropped
+                                    ? 'bg-[#F1EDE4] dark:bg-[#0A0A0A] border-[#E8E2D8] dark:border-[#22201D] opacity-75'
+                                    : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] focus-within:border-[#B9954D]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between text-[11px] font-mono-tabular mb-1.5">
+                                  <span className="font-bold text-[#716D65] dark:text-[#A8A298]">J{jIdx + 1}</span>
+                                  {isDropped && (
+                                    <span className="text-[9px] font-bold text-[#DC2626] dark:text-[#FCA5A5] uppercase">
+                                      Drop
+                                    </span>
+                                  )}
+                                </div>
+                                <input
+                                  ref={(el) => {
+                                    judgeInputRefs.current[jIdx] = el;
+                                  }}
+                                  type="text"
+                                  inputMode="decimal"
+                                  maxLength={4}
+                                  value={judgeInputs[jIdx]}
+                                  onFocus={(e) => e.target.select()}
+                                  onChange={(e) => handleJudgeChange(jIdx, e.target.value)}
+                                  onBlur={(e) => handleJudgeBlur(jIdx, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      if (jIdx < 4) {
+                                        judgeInputRefs.current[jIdx + 1]?.focus();
+                                      } else {
+                                        void handleSaveCompetitor(true);
+                                      }
+                                    }
+                                  }}
+                                  placeholder="0.0"
+                                  aria-label={`Judge ${jIdx + 1} score`}
+                                  className={`w-full py-2.5 px-1 bg-[#F7F4ED] dark:bg-[#000000] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-center text-xl md:text-2xl font-extrabold font-mono-tabular focus:outline-none focus:border-[#B9954D] ${
+                                    isDropped ? 'text-[#A09A90] dark:text-[#787268] line-through' : 'text-[#27251F] dark:text-[#F5F2EB]'
+                                  }`}
+                                />
+                                {liveVal !== null && judgeInputs[jIdx] !== liveVal.toFixed(1) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = [...judgeInputs];
+                                      next[jIdx] = liveVal.toFixed(1);
+                                      setJudgeInputs(next);
+                                    }}
+                                    className="mt-1 w-full text-[10px] font-bold font-mono-tabular text-[#D4AF37] hover:underline"
+                                  >
+                                    Use {liveVal.toFixed(1)}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* LIVE SCORE TOTAL CARD */}
-                <div className="rounded-2xl bg-[#111827] border border-amber-500/40 px-5 py-4 flex items-center justify-between gap-4">
+                <div className="rounded-[16px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/45 px-5 py-4 flex items-center justify-between gap-4">
                   <div>
-                    <div className="text-xs font-bold text-amber-300 uppercase tracking-wide">
+                    <div className="text-xs font-bold text-[#8A692B] dark:text-[#DFBE76] uppercase tracking-wide">
                       Round 1 Trimmed Total
                     </div>
-                    <div className="text-xs text-slate-400 mt-0.5 font-mono-tabular">
+                    <div className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5 font-mono-tabular">
                       Full Sum: {fullSum.toFixed(1)} · {validJudgeCount >= 5 ? '3 middle judges' : `${validJudgeCount} judges`}
                     </div>
                   </div>
-                  <div className="text-4xl md:text-5xl font-extrabold font-mono-tabular text-amber-400">
+                  <div className="text-4xl md:text-5xl font-extrabold font-mono-tabular text-[#8A692B] dark:text-[#DFBE76]">
                     {activeTrimmedTotal > 0 ? activeTrimmedTotal.toFixed(1) : '0.0'}
                   </div>
                 </div>
@@ -1110,15 +1355,15 @@ export function KataCategoryPoolModal({
                 {/* TIE-BREAKER / ROUND 2 OPTION */}
                 {(activeAnalysis?.isUnresolvedTie || activeAnalysis?.tieBreakReason || activeAnalysis?.hasRound2 || hasUnresolvedTies || showRound2Panel) ? (
                   <div
-                    className={`rounded-2xl border p-4 space-y-3 ${
+                    className={`rounded-[16px] border p-4 space-y-3 ${
                       activeAnalysis?.isUnresolvedTie
-                        ? 'bg-orange-950/35 border-orange-500/70'
-                        : 'bg-slate-900/70 border-slate-700'
+                        ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#C28A35]/60'
+                        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D]'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <div className="text-xs font-extrabold uppercase tracking-wide text-orange-300">
+                        <div className="text-xs font-extrabold uppercase tracking-wide text-[#9C6C22] dark:text-[#EAB354]">
                           {activeAnalysis?.isUnresolvedTie
                             ? activeAnalysis.hasRound2
                               ? 'Round 2 Saved · Waiting for Other Tied Competitor(s)'
@@ -1127,7 +1372,7 @@ export function KataCategoryPoolModal({
                               ? `Auto Tie-Break Resolved (${activeAnalysis.tieBreakReason})`
                               : 'Round 2 (Tie-Break Kata)'}
                         </div>
-                        <p className="text-[11px] text-slate-300 mt-0.5">
+                        <p className="text-[11px] text-[#716D65] dark:text-[#A8A298] mt-0.5">
                           {activeAnalysis?.isUnresolvedTie
                             ? activeAnalysis.hasRound2
                               ? 'Round 2 score recorded. Enter Round 2 scores for all remaining tied competitors before final rank is locked.'
@@ -1144,18 +1389,18 @@ export function KataCategoryPoolModal({
                             window.setTimeout(() => round2InputRefs.current[0]?.focus(), 40);
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/60 text-amber-200 text-xs font-bold whitespace-nowrap"
+                        className="px-3 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#B9954D]/50 text-[#8A692B] dark:text-[#DFBE76] text-xs font-bold whitespace-nowrap transition-colors"
                       >
                         {showRound2Panel ? 'Hide Round 2' : 'Enter Round 2 Scores'}
                       </button>
                     </div>
 
                     {(showRound2Panel || activeAnalysis?.hasRound2) && (
-                      <div className="space-y-3 pt-2 border-t border-slate-800">
-                        <div className="flex items-center justify-between text-xs text-slate-300">
-                          <span className="font-bold text-amber-300">Round 2 Judges (J1–J5)</span>
+                      <div className="space-y-3 pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
+                        <div className="flex items-center justify-between text-xs text-[#716D65] dark:text-[#A8A298]">
+                          <span className="font-bold text-[#8A692B] dark:text-[#DFBE76]">Round 2 Judges (J1–J5)</span>
                           <span className="font-mono-tabular">
-                            R2 Total: <strong className="text-white">{activeRound2TrimmedTotal.toFixed(1)}</strong> · Full: {round2FullSum.toFixed(1)}
+                            R2 Total: <strong className="text-[#27251F] dark:text-[#F5F2EB]">{activeRound2TrimmedTotal.toFixed(1)}</strong> · Full: {round2FullSum.toFixed(1)}
                           </span>
                         </div>
                         <div className="grid grid-cols-5 gap-2">
@@ -1164,16 +1409,16 @@ export function KataCategoryPoolModal({
                             return (
                               <div
                                 key={jIdx}
-                                className={`rounded-xl border p-2 text-center ${
+                                className={`rounded-[12px] border p-2 text-center ${
                                   isDropped
-                                    ? 'bg-slate-900/40 border-slate-800 opacity-65'
-                                    : 'bg-slate-950/90 border-amber-500/40 focus-within:border-amber-400'
+                                    ? 'bg-[#F1EDE4] dark:bg-[#0A0A0A] border-[#E8E2D8] dark:border-[#22201D] opacity-75'
+                                    : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#B9954D]/45 focus-within:border-[#B9954D]'
                                 }`}
                               >
                                 <div className="flex items-center justify-between text-[10px] font-mono-tabular mb-1">
-                                  <span className="font-bold text-amber-300">R2 J{jIdx + 1}</span>
+                                  <span className="font-bold text-[#8A692B] dark:text-[#DFBE76]">R2 J{jIdx + 1}</span>
                                   {isDropped && (
-                                    <span className="text-[9px] font-bold text-rose-400 uppercase">Drop</span>
+                                    <span className="text-[9px] font-bold text-[#C83E35] dark:text-[#F26B61] uppercase">Drop</span>
                                   )}
                                 </div>
                                 <input
@@ -1199,8 +1444,8 @@ export function KataCategoryPoolModal({
                                   }}
                                   placeholder="0.0"
                                   aria-label={`Round 2 Judge ${jIdx + 1} score`}
-                                  className={`w-full py-1.5 px-1 bg-slate-950 border border-slate-700 rounded-lg text-center text-lg font-extrabold font-mono-tabular focus:outline-none focus:border-amber-400 ${
-                                    isDropped ? 'text-slate-400 line-through' : 'text-white'
+                                  className={`w-full py-1.5 px-1 bg-[#F7F4ED] dark:bg-[#000000] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-center text-lg font-extrabold font-mono-tabular focus:outline-none focus:border-[#B9954D] ${
+                                    isDropped ? 'text-[#A09A90] dark:text-[#787268] line-through' : 'text-[#27251F] dark:text-[#F5F2EB]'
                                   }`}
                                 />
                               </div>
@@ -1212,7 +1457,7 @@ export function KataCategoryPoolModal({
                             <button
                               type="button"
                               onClick={() => setRound2Inputs(Array(5).fill(''))}
-                              className="text-[11px] font-semibold text-rose-300 hover:text-rose-200"
+                              className="text-[11px] font-semibold text-[#C83E35] dark:text-[#F26B61] hover:underline"
                             >
                               Clear Round 2 Inputs
                             </button>
@@ -1223,7 +1468,7 @@ export function KataCategoryPoolModal({
                   </div>
                 ) : (
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                       Auto tie-breakers active: Full Sum → Highest Low → Highest High
                     </span>
                     <button
@@ -1232,7 +1477,7 @@ export function KataCategoryPoolModal({
                         setShowRound2Panel(true);
                         window.setTimeout(() => round2InputRefs.current[0]?.focus(), 40);
                       }}
-                      className="text-[11px] font-bold text-amber-300 hover:text-amber-200 whitespace-nowrap"
+                      className="text-[11px] font-bold text-[#8A692B] dark:text-[#DFBE76] hover:text-[#A7833D] whitespace-nowrap"
                     >
                       + Round 2 (Tie-Break)
                     </button>
@@ -1246,11 +1491,11 @@ export function KataCategoryPoolModal({
                     type="button"
                     disabled={saving || validJudgeCount < 3 || activeTrimmedTotal <= 0}
                     onClick={() => void handleSaveCompetitor(true)}
-                    className="w-full py-3.5 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 disabled:cursor-not-allowed text-slate-950 font-extrabold text-sm md:text-base shadow-lg transition-all flex items-center justify-center gap-2"
+                    className="w-full py-3.5 px-5 rounded-[10px] bg-[#B9954D] hover:bg-[#A7833D] disabled:opacity-45 disabled:cursor-not-allowed text-white font-extrabold text-sm md:text-base shadow-sm transition-all flex items-center justify-center gap-2"
                   >
                     <Check className="w-5 h-5" />
                     <span>
-                      {saving ? 'Saving Score...' : 'Save Score & Move to Next Player'}
+                      {saving ? 'Saving Score...' : 'Confirm & Save Score (Next Player)'}
                     </span>
                     <ArrowRight className="w-5 h-5" />
                   </button>
@@ -1260,9 +1505,9 @@ export function KataCategoryPoolModal({
                       type="button"
                       disabled={saving || validJudgeCount < 3 || activeTrimmedTotal <= 0}
                       onClick={() => void handleSaveCompetitor(false)}
-                      className="flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-45 text-xs font-bold text-white border border-slate-700 transition-colors"
+                      className="flex-1 py-2.5 px-4 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] disabled:opacity-45 text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] border border-[#D8D0C2] dark:border-[#302D28] transition-colors"
                     >
-                      Save Without Advancing
+                      Confirm &amp; Save Score
                     </button>
 
                     {activeSavedEntry && (
@@ -1270,7 +1515,7 @@ export function KataCategoryPoolModal({
                         type="button"
                         disabled={saving}
                         onClick={() => void handleClearCompetitorScore()}
-                        className="inline-flex items-center gap-1.5 py-2.5 px-4 rounded-xl bg-red-950/60 hover:bg-red-900/70 text-xs font-bold text-red-200 border border-red-900/60 transition-colors"
+                        className="inline-flex items-center gap-1.5 py-2.5 px-4 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#C83E35]/8 text-xs font-bold text-[#C83E35] dark:text-[#F26B61] border border-[#C83E35]/35 transition-colors"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         Clear Score
@@ -1280,7 +1525,7 @@ export function KataCategoryPoolModal({
                 </div>
               </div>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center text-center py-12 text-slate-400">
+              <div className="flex-1 flex flex-col items-center justify-center text-center py-12 text-[#716D65] dark:text-[#A8A298]">
                 <p className="text-sm font-semibold">
                   No competitors registered in this Kata division yet.
                 </p>
@@ -1289,14 +1534,14 @@ export function KataCategoryPoolModal({
           </div>
 
           {/* COLUMN 3: LIVE TOP 4 & FULL LEADERBOARD (4 cols) */}
-          <div className="lg:col-span-4 flex flex-col min-h-[280px] lg:min-h-0 bg-[#0F1627]">
-            <div className="p-4 border-b border-slate-800 shrink-0">
+          <div className="lg:col-span-4 flex flex-col min-h-[280px] lg:min-h-0 bg-[#F7F4ED] dark:bg-[#000000]">
+            <div className="p-4 border-b border-[#E8E2D8] dark:border-[#22201D] shrink-0">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Trophy className="w-4 h-4 text-amber-400" />
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#8A692B] dark:text-[#DFBE76] flex items-center gap-1.5">
+                  <Trophy className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E]" />
                   3. Live Top 4 Podium
                 </h3>
-                <span className="text-[11px] font-mono-tabular text-slate-400">
+                <span className="text-[11px] font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
                   Auto-updates on save
                 </span>
               </div>
@@ -1306,22 +1551,22 @@ export function KataCategoryPoolModal({
                   {
                     label: '1st · Gold',
                     entry: top4[0],
-                    cls: 'bg-amber-950/40 border-amber-500/60 text-amber-300',
+                    cls: 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/60 text-[#8A692B] dark:text-[#DFBE76]',
                   },
                   {
                     label: '2nd · Silver',
                     entry: top4[1],
-                    cls: 'bg-slate-900 border-slate-600/70 text-slate-200',
+                    cls: 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB]',
                   },
                   {
                     label: '3rd · Bronze',
                     entry: top4[2],
-                    cls: 'bg-orange-950/40 border-orange-500/60 text-orange-300',
+                    cls: 'bg-[#FFFFFF] dark:bg-[#161616] border-[#C28A35]/45 text-[#9C6C22] dark:text-[#EAB354]',
                   },
                   {
                     label: '4th Place',
                     entry: top4[3],
-                    cls: 'bg-slate-900/70 border-slate-700 text-slate-300',
+                    cls: 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298]',
                   },
                 ].map((slot) => {
                   const slotAnalysis = slot.entry ? analysisById[slot.entry.athleteId] : undefined;
@@ -1333,7 +1578,7 @@ export function KataCategoryPoolModal({
                       onClick={() => {
                         if (slot.entry) setSelectedAthleteId(slot.entry.athleteId);
                       }}
-                      className={`text-left p-2.5 rounded-xl border transition-colors disabled:opacity-75 ${slot.cls}`}
+                      className={`text-left p-2.5 rounded-[12px] border transition-colors disabled:opacity-75 ${slot.cls}`}
                     >
                       <div className="flex items-center justify-between gap-1 text-[10px] font-extrabold uppercase">
                         <span>{slot.label}</span>
@@ -1341,13 +1586,13 @@ export function KataCategoryPoolModal({
                           {slot.entry ? slot.entry.totalScore.toFixed(1) : '—'}
                         </span>
                       </div>
-                      <div className="text-xs font-extrabold text-white truncate mt-1">
+                      <div className="text-xs font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate mt-1">
                         {slot.entry ? slot.entry.name : 'Pending'}
                       </div>
-                      <div className="text-[10px] text-slate-400 truncate flex items-center justify-between gap-1">
+                      <div className="text-[10px] text-[#716D65] dark:text-[#A8A298] truncate flex items-center justify-between gap-1">
                         <span className="truncate">{slot.entry ? slot.entry.dojo : '—'}</span>
                         {slotAnalysis?.isUnresolvedTie && (
-                          <span className="text-[9px] font-bold text-orange-300 shrink-0">TIED</span>
+                          <span className="text-[9px] font-bold text-[#9C6C22] dark:text-[#EAB354] shrink-0">TIED</span>
                         )}
                       </div>
                     </button>
@@ -1356,11 +1601,11 @@ export function KataCategoryPoolModal({
               </div>
             </div>
 
-            <div className="px-4 py-2.5 border-b border-slate-800/80 flex items-center justify-between text-[11px] font-bold text-slate-400 shrink-0 gap-2">
+            <div className="px-4 py-2.5 border-b border-[#E8E2D8] dark:border-[#22201D] flex items-center justify-between text-[11px] font-bold text-[#716D65] dark:text-[#A8A298] shrink-0 gap-2">
               <span>Full Category Standings</span>
               <div className="flex items-center gap-2">
                 {hasUnresolvedTies && (
-                  <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-400/60 text-orange-300 text-[10px] font-extrabold">
+                  <span className="px-2 py-0.5 rounded-[8px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/50 text-[#9C6C22] dark:text-[#EAB354] text-[10px] font-extrabold">
                     Round 2 Tie-Break Needed
                   </span>
                 )}
@@ -1370,7 +1615,7 @@ export function KataCategoryPoolModal({
 
             <div className="flex-1 overflow-y-auto scrollbar-thin p-3 space-y-1.5">
               {rankedStandings.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-500">
+                <div className="py-12 text-center text-xs text-[#A09A90] dark:text-[#787268]">
                   Save the first competitor&apos;s score to populate the live leaderboard.
                 </div>
               ) : (
@@ -1384,49 +1629,49 @@ export function KataCategoryPoolModal({
                       key={entry.athleteId}
                       type="button"
                       onClick={() => setSelectedAthleteId(entry.athleteId)}
-                      className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                      className={`w-full text-left p-2.5 rounded-[12px] border transition-all flex items-center justify-between gap-2 ${
                         isSelected
-                          ? 'bg-amber-500/15 border-amber-400'
+                          ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]'
                           : info?.isUnresolvedTie
-                            ? 'bg-orange-950/25 border-orange-500/50 hover:border-orange-400'
+                            ? 'bg-[#F5F0E5]/70 dark:bg-[#221A0E] border-[#C28A35]/50 hover:border-[#C28A35]'
                             : isTop4
-                              ? 'bg-slate-900/90 border-amber-700/40 hover:border-amber-500/60'
-                              : 'bg-slate-900/40 border-slate-800 hover:border-slate-600'
+                              ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#B9954D]/45 hover:border-[#B9954D]'
+                              : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] hover:border-[#D8D0C2]'
                       }`}
                     >
                       <div className="min-w-0 flex items-center gap-2.5">
                         <span
-                          className={`w-6 h-6 rounded-md flex items-center justify-center text-xs font-mono-tabular font-extrabold shrink-0 ${
+                          className={`w-6 h-6 rounded-[8px] flex items-center justify-center text-xs font-mono-tabular font-extrabold shrink-0 ${
                             rankNum === 1
-                              ? 'bg-amber-400 text-slate-950'
+                              ? 'bg-[#B9954D] text-white'
                               : rankNum === 2
-                                ? 'bg-slate-300 text-slate-950'
+                                ? 'bg-[#D8D0C2] text-[#27251F] dark:text-[#F5F2EB]'
                                 : rankNum === 3
-                                  ? 'bg-orange-400 text-slate-950'
+                                  ? 'bg-[#C28A35] text-white'
                                   : rankNum === 4
-                                    ? 'bg-slate-700 text-white'
-                                    : 'bg-slate-800 text-slate-400'
+                                    ? 'bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] text-white'
+                                    : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298]'
                           }`}
                         >
                           {rankNum}
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-extrabold text-white truncate">
+                            <span className="text-xs font-extrabold text-[#27251F] dark:text-[#F5F2EB] truncate">
                               {entry.name}
                             </span>
                             {info?.isUnresolvedTie && (
-                              <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-400/60 text-orange-300 text-[9px] font-extrabold uppercase">
+                              <span className="px-1.5 py-0.5 rounded-[6px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/45 text-[#9C6C22] dark:text-[#EAB354] text-[9px] font-extrabold uppercase">
                                 {info.hasRound2 ? 'R2 Saved · Wait' : 'TIED · R2 Needed'}
                               </span>
                             )}
                             {!info?.isUnresolvedTie && info?.tieBreakReason && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
+                              <span className="px-1.5 py-0.5 rounded-[6px] bg-[#32835C]/10 border border-[#32835C]/30 text-[#32835C] dark:text-[#4BC489] text-[9px] font-bold">
                                 TB: {info.tieBreakReason}
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-400 font-mono-tabular truncate">
+                          <div className="text-[10px] text-[#716D65] dark:text-[#A8A298] font-mono-tabular truncate">
                             {entry.judgeScores
                               .map((s) => (typeof s === 'number' ? s.toFixed(1) : '—'))
                               .join(' · ')}
@@ -1437,13 +1682,13 @@ export function KataCategoryPoolModal({
                       <div className="text-right shrink-0">
                         <div
                           className={`text-sm font-extrabold font-mono-tabular ${
-                            isTop4 ? 'text-amber-300' : 'text-slate-200'
+                            isTop4 ? 'text-[#8A692B] dark:text-[#DFBE76]' : 'text-[#27251F] dark:text-[#F5F2EB]'
                           }`}
                         >
                           {entry.totalScore.toFixed(1)}
                         </div>
                         {info?.hasRound2 && typeof entry.round2TotalScore === 'number' && (
-                          <div className="text-[10px] font-bold font-mono-tabular text-amber-200">
+                          <div className="text-[10px] font-bold font-mono-tabular text-[#9C6C22] dark:text-[#EAB354]">
                             R2: {entry.round2TotalScore.toFixed(1)}
                           </div>
                         )}
@@ -1457,8 +1702,8 @@ export function KataCategoryPoolModal({
         </div>
 
         {/* FOOTER */}
-        <div className="px-5 py-3 bg-[#111827] border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="text-xs text-slate-400">
+        <div className="px-5 py-3 bg-[#FFFFFF] dark:bg-[#161616] border-t border-[#EEE9E0] dark:border-[#1B1A17] flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="text-xs text-[#716D65] dark:text-[#A8A298]">
             Scores save automatically to the division&apos;s Top 4 podium and Dojo Medal Tally.
           </div>
           <div className="flex items-center gap-2">
@@ -1473,16 +1718,16 @@ export function KataCategoryPoolModal({
                     ranked: rankedStandings,
                   });
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-amber-200 bg-amber-950/60 hover:bg-amber-900/70 border border-amber-500/60 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-[#8A692B] dark:text-[#DFBE76] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#B9954D]/45 rounded-[10px] transition-colors"
               >
-                <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                <Trophy className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
                 Announce Pool Winner
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors"
+              className="px-4 py-2 text-xs font-bold text-white bg-[#32835C] hover:bg-[#296D4C] rounded-[10px] transition-colors"
             >
               Done Scoring
             </button>

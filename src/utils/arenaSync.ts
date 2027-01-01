@@ -1,6 +1,5 @@
 import type { Bout, BoutSide, Bracket } from '../types';
 import type { BoutCrowdHype } from './crowdHype';
-import { hasActiveBackendServer, resolveApiUrl } from './serverEndpoint';
 
 export interface LiveArenaVideoReview {
   side: BoutSide;
@@ -85,6 +84,7 @@ export interface LiveArenaKataPoolState {
 export interface LiveArenaSnapshot {
   updatedAt: number;
   mode: 'kumite' | 'kata' | 'idle';
+  matNumber?: string;
   bout: Bout | null;
   divisionName: string;
   roundLabel: string;
@@ -96,8 +96,30 @@ export interface LiveArenaSnapshot {
   estimatedStartTime?: string | null;
 }
 
+export interface TatamiLiveEnvelope {
+  matNumber: string;
+  state: LiveArenaSnapshot;
+  updatedAt: number;
+}
+
+export const TATAMI_LIVE_CHANNEL_NAME = 'kaai_tatami_live';
+export const LIVE_MAT_STORAGE_KEY = 'kaai_live_mat_state';
+export const LIVE_MAT_STORAGE_PREFIX = 'kaai_live_mat_state_';
+
 const CHANNEL_NAME = 'kaai-arena-live-v1';
 const STORAGE_KEY = 'kaai_live_arena_v1';
+
+export function normalizeArenaMatKey(mat?: string | null): string {
+  if (!mat) return '1';
+  const digits = String(mat).match(/\d+/);
+  if (digits) return digits[0];
+  const cleaned = String(mat).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  return cleaned || '1';
+}
+
+export function getLiveMatStorageKey(matNumber: string | number): string {
+  return `${LIVE_MAT_STORAGE_PREFIX}${normalizeArenaMatKey(String(matNumber))}`;
+}
 
 let channel: BroadcastChannel | null = null;
 function getChannel(): BroadcastChannel | null {
@@ -110,6 +132,19 @@ function getChannel(): BroadcastChannel | null {
     }
   }
   return channel;
+}
+
+let tatamiLiveChannel: BroadcastChannel | null = null;
+export function getTatamiLiveChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
+  if (!tatamiLiveChannel) {
+    try {
+      tatamiLiveChannel = new BroadcastChannel(TATAMI_LIVE_CHANNEL_NAME);
+    } catch {
+      return null;
+    }
+  }
+  return tatamiLiveChannel;
 }
 
 let activeArenaWindow: Window | null = null;
@@ -135,11 +170,24 @@ export function isArenaSpectatorMode(): boolean {
   return false;
 }
 
-export function getArenaSpectatorHref(): string {
+export function getArenaSpectatorHref(options?: {
+  matNumber?: string | null;
+  ownerUid?: string | null;
+  tournamentId?: string | null;
+}): string {
   if (typeof window === 'undefined') return '?arena=1#arena=1';
   try {
     const url = new URL(window.location.href);
     url.searchParams.set('arena', '1');
+    if (options?.matNumber) {
+      url.searchParams.set('mat', normalizeArenaMatKey(options.matNumber));
+    }
+    if (options?.ownerUid) {
+      url.searchParams.set('owner', options.ownerUid);
+    }
+    if (options?.tournamentId) {
+      url.searchParams.set('tournament', options.tournamentId);
+    }
     url.hash = 'arena=1';
     return url.toString();
   } catch {
@@ -218,6 +266,7 @@ export function buildArenaSnapshotFromBout(bout: Bout, bracket: Bracket): LiveAr
     return {
       updatedAt: Date.now(),
       mode: 'kata',
+      matNumber: normalizeArenaMatKey(bracket.tatami),
       bout,
       divisionName: bracket.divisionName,
       roundLabel,
@@ -241,6 +290,7 @@ export function buildArenaSnapshotFromBout(bout: Bout, bracket: Bracket): LiveAr
   return {
     updatedAt: Date.now(),
     mode: 'kumite',
+    matNumber: normalizeArenaMatKey(bracket.tatami),
     bout,
     divisionName: bracket.divisionName,
     roundLabel,
@@ -260,70 +310,96 @@ export function buildArenaSnapshotFromBout(bout: Bout, bracket: Bracket): LiveAr
   };
 }
 
-export function readStoredLiveArena(): LiveArenaSnapshot | null {
-  if (typeof window === 'undefined') return null;
+function extractSnapshotFromStored(raw: string | null): LiveArenaSnapshot | null {
+  if (!raw) return null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as LiveArenaSnapshot;
+    const parsed = JSON.parse(raw) as Partial<TatamiLiveEnvelope & LiveArenaSnapshot>;
+    if (parsed && parsed.state && typeof parsed.state === 'object' && parsed.state.mode) {
+      return {
+        ...(parsed.state as LiveArenaSnapshot),
+        matNumber: parsed.matNumber ?? parsed.state.matNumber,
+        updatedAt:
+          typeof parsed.updatedAt === 'number'
+            ? parsed.updatedAt
+            : typeof parsed.state.updatedAt === 'number'
+              ? parsed.state.updatedAt
+              : 0,
+      };
+    }
+    if (parsed && typeof parsed.updatedAt === 'number' && parsed.mode) {
+      return parsed as LiveArenaSnapshot;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-let lastServerPushAt = 0;
-let queuedServerSnapshot: LiveArenaSnapshot | null = null;
-let serverPushTimer: number | null = null;
-
-function pushToServer(snapshot: LiveArenaSnapshot): void {
-  if (typeof window === 'undefined' || !hasActiveBackendServer()) return;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-
-  const now = Date.now();
-  const elapsed = now - lastServerPushAt;
-
-  const send = (snap: LiveArenaSnapshot) => {
-    lastServerPushAt = Date.now();
-    void fetch(resolveApiUrl('/api/arena-live'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(snap),
-    }).catch(() => {});
-  };
-
-  if (elapsed >= 180) {
-    if (serverPushTimer !== null) {
-      window.clearTimeout(serverPushTimer);
-      serverPushTimer = null;
+export function readStoredLiveArena(matNumber?: string | null): LiveArenaSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  const candidates: LiveArenaSnapshot[] = [];
+  try {
+    if (matNumber) {
+      const matSnap = extractSnapshotFromStored(
+        window.localStorage.getItem(getLiveMatStorageKey(matNumber)),
+      );
+      if (matSnap) candidates.push(matSnap);
     }
-    queuedServerSnapshot = null;
-    send(snapshot);
-  } else {
-    queuedServerSnapshot = snapshot;
-    if (serverPushTimer === null) {
-      serverPushTimer = window.setTimeout(() => {
-        serverPushTimer = null;
-        if (queuedServerSnapshot) {
-          const next = queuedServerSnapshot;
-          queuedServerSnapshot = null;
-          send(next);
-        }
-      }, 180 - elapsed);
+    const latestMatSnap = extractSnapshotFromStored(
+      window.localStorage.getItem(LIVE_MAT_STORAGE_KEY),
+    );
+    if (latestMatSnap && (!matNumber || !latestMatSnap.matNumber || normalizeArenaMatKey(latestMatSnap.matNumber) === normalizeArenaMatKey(matNumber))) {
+      candidates.push(latestMatSnap);
     }
+    const legacySnap = extractSnapshotFromStored(window.localStorage.getItem(STORAGE_KEY));
+    if (legacySnap && (!matNumber || !legacySnap.matNumber || normalizeArenaMatKey(legacySnap.matNumber) === normalizeArenaMatKey(matNumber))) {
+      candidates.push(legacySnap);
+    }
+  } catch {
+    // Ignore storage read error
   }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return candidates[0];
+}
+
+function pushToServer(_snapshot: LiveArenaSnapshot): void {
+  // Static Firebase Hosting: cross-tab live Arena TV sync runs via BroadcastChannel("kaai_tatami_live") + localStorage.
 }
 
 export function publishLiveArena(snapshot: LiveArenaSnapshot): void {
   if (typeof window === 'undefined') return;
+  const updatedAt = Date.now();
+  const matNumber = normalizeArenaMatKey(
+    snapshot.matNumber ?? snapshot.walkout?.tatami ?? '1',
+  );
   const payload: LiveArenaSnapshot = {
     ...snapshot,
-    updatedAt: Date.now(),
+    matNumber,
+    updatedAt,
+  };
+  const envelope: TatamiLiveEnvelope = {
+    matNumber,
+    state: payload,
+    updatedAt,
   };
 
   try {
+    const serializedEnvelope = JSON.stringify(envelope);
+    window.localStorage.setItem(getLiveMatStorageKey(matNumber), serializedEnvelope);
+    window.localStorage.setItem(LIVE_MAT_STORAGE_KEY, serializedEnvelope);
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage quota issues
+  }
+
+  const tatamiCh = getTatamiLiveChannel();
+  if (tatamiCh) {
+    try {
+      tatamiCh.postMessage(envelope);
+    } catch {
+      // Ignore broadcast issues
+    }
   }
 
   const ch = getChannel();
@@ -350,8 +426,10 @@ export function publishLiveArena(snapshot: LiveArenaSnapshot): void {
 export function subscribeLiveArena(
   onUpdate: (snapshot: LiveArenaSnapshot) => void,
   enableServerPoll = false,
+  options?: { matNumber?: string | null },
 ): () => void {
-  const initial = readStoredLiveArena();
+  const filterMat = options?.matNumber ? normalizeArenaMatKey(options.matNumber) : null;
+  const initial = readStoredLiveArena(filterMat);
   if (initial) {
     onUpdate(initial);
   }
@@ -359,27 +437,55 @@ export function subscribeLiveArena(
   let latestUpdatedAt = initial?.updatedAt ?? 0;
   const emitIfNewer = (snap: LiveArenaSnapshot | null | undefined) => {
     if (!snap || typeof snap.updatedAt !== 'number') return;
+    if (
+      filterMat &&
+      snap.matNumber &&
+      normalizeArenaMatKey(snap.matNumber) !== filterMat
+    ) {
+      return;
+    }
     if (snap.updatedAt >= latestUpdatedAt) {
       latestUpdatedAt = snap.updatedAt;
       onUpdate(snap);
     }
   };
 
-  // 1. BroadcastChannel (standard modern browsers)
+  // 1a. Primary Zero-Quota Channel: BroadcastChannel("kaai_tatami_live")
+  const tatamiCh = getTatamiLiveChannel();
+  const onTatamiMessage = (e: MessageEvent<TatamiLiveEnvelope | LiveArenaSnapshot>) => {
+    const data = e.data;
+    if (!data) return;
+    if ('state' in data && data.state && typeof data.state === 'object') {
+      emitIfNewer({
+        ...data.state,
+        matNumber: data.matNumber ?? data.state.matNumber,
+        updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : data.state.updatedAt,
+      });
+    } else if ('mode' in data) {
+      emitIfNewer(data);
+    }
+  };
+  tatamiCh?.addEventListener('message', onTatamiMessage);
+
+  // 1b. Legacy BroadcastChannel (backward compatibility)
   const ch = getChannel();
   const onBroadcastMessage = (e: MessageEvent<LiveArenaSnapshot>) => {
     emitIfNewer(e.data);
   };
   ch?.addEventListener('message', onBroadcastMessage);
 
-  // 2. Storage event (for same-origin browser windows)
+  // 2. Storage event fallback on kaai_live_mat_state, kaai_live_mat_state_*, and legacy key
   const onStorage = (e: StorageEvent) => {
-    if (e.key !== STORAGE_KEY || !e.newValue) return;
-    try {
-      emitIfNewer(JSON.parse(e.newValue) as LiveArenaSnapshot);
-    } catch {
-      // Ignore malformed storage payload
+    if (!e.key || !e.newValue) return;
+    const isRelevantKey =
+      e.key === LIVE_MAT_STORAGE_KEY ||
+      e.key === STORAGE_KEY ||
+      e.key.startsWith(LIVE_MAT_STORAGE_PREFIX);
+    if (!isRelevantKey) return;
+    if (filterMat && e.key.startsWith(LIVE_MAT_STORAGE_PREFIX)) {
+      if (e.key !== getLiveMatStorageKey(filterMat)) return;
     }
+    emitIfNewer(extractSnapshotFromStored(e.newValue));
   };
   window.addEventListener('storage', onStorage);
 
@@ -390,8 +496,7 @@ export function subscribeLiveArena(
     } else if (e.data && typeof e.data.updatedAt === 'number' && e.data.mode) {
       emitIfNewer(e.data as LiveArenaSnapshot);
     } else if (e.data && e.data.type === 'KAAI_SPECTATOR_READY') {
-      // Child window notified us it is ready; reply with current snapshot
-      const current = readStoredLiveArena();
+      const current = readStoredLiveArena(filterMat);
       if (current && e.source && typeof (e.source as Window).postMessage === 'function') {
         try {
           (e.source as Window).postMessage(
@@ -406,7 +511,6 @@ export function subscribeLiveArena(
   };
   window.addEventListener('message', onWindowMessage);
 
-  // If this window is the child popup (has window.opener), notify parent that we're listening
   if (typeof window !== 'undefined' && window.opener) {
     try {
       window.opener.postMessage({ type: 'KAAI_SPECTATOR_READY' }, '*');
@@ -415,10 +519,10 @@ export function subscribeLiveArena(
     }
   }
 
-  // 4. Local storage polling fallback (CRITICAL for Electron / local file:// mode where storage events do not fire across windows)
+  // 4. Local storage polling fallback (200ms) for Electron / file:// windows
   const localPollTimer = window.setInterval(() => {
     try {
-      const latest = readStoredLiveArena();
+      const latest = readStoredLiveArena(filterMat);
       if (latest && latest.updatedAt > latestUpdatedAt) {
         emitIfNewer(latest);
       }
@@ -427,30 +531,13 @@ export function subscribeLiveArena(
     }
   }, 200);
 
-  // 5. Server polling fallback (for web servers and joined multiplayer servers)
-  let pollInterval: number | null = null;
-  if (enableServerPoll && hasActiveBackendServer()) {
-    const fetchLatest = async () => {
-      try {
-        const res = await fetch(resolveApiUrl('/api/arena-live'), { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = (await res.json()) as { snapshot?: LiveArenaSnapshot | null };
-        if (data.snapshot) emitIfNewer(data.snapshot);
-      } catch {
-        // Ignore transient network errors
-      }
-    };
-    void fetchLatest();
-    pollInterval = window.setInterval(() => {
-      void fetchLatest();
-    }, 650);
-  }
+  void enableServerPoll;
 
   return () => {
+    tatamiCh?.removeEventListener('message', onTatamiMessage);
     ch?.removeEventListener('message', onBroadcastMessage);
     window.removeEventListener('storage', onStorage);
     window.removeEventListener('message', onWindowMessage);
     window.clearInterval(localPollTimer);
-    if (pollInterval !== null) window.clearInterval(pollInterval);
   };
 }

@@ -363,37 +363,37 @@ export function VideoReplayModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#27251F]/45 dark:bg-black/80 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="video-replay-title"
-        className="w-full max-w-4xl rounded-2xl bg-[#0F1624] border border-slate-800 p-5 md:p-6 shadow-2xl max-h-[94vh] overflow-y-auto scrollbar-thin"
+        className="w-full max-w-4xl rounded-[20px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-5 md:p-6 shadow-[0_24px_64px_rgba(39,37,31,0.18)] max-h-[94vh] overflow-y-auto scrollbar-thin"
         onClick={(e) => e.stopPropagation()}
       >
         {/* HEADER */}
-        <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-800">
+        <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <Video className="w-4 h-4 text-amber-400" aria-hidden="true" />
-              <h2 id="video-replay-title" className="text-base md:text-lg font-extrabold text-white">
+              <Video className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E]" aria-hidden="true" />
+              <h2 id="video-replay-title" className="text-base md:text-lg font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                 Instant Video Replay &amp; VR Review · Bout #{boutNumber}
               </h2>
               {reviewSide && (
                 <span
-                  className={`px-2 py-0.5 rounded text-[11px] font-extrabold uppercase ${
+                  className={`px-2 py-0.5 rounded-[8px] text-[11px] font-extrabold uppercase ${
                     reviewSide === 'aka'
-                      ? 'bg-red-600 text-white'
-                      : 'bg-blue-600 text-white'
+                      ? 'bg-[#C83E35] text-white'
+                      : 'bg-[#2861CE] text-white'
                   }`}
                 >
                   {reviewSide === 'aka' ? `AKA VR Challenge (${akaName})` : `AO VR Challenge (${aoName})`}
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
               {divisionName} · Rolling 15-second mat camera buffer with frame-by-frame slow motion
             </p>
           </div>
@@ -406,7 +406,7 @@ export function VideoReplayModal({
                   onSelectDevice(e.target.value);
                   void onStartCamera(e.target.value);
                 }}
-                className="px-2.5 py-1.5 text-xs bg-[#090d16] border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500"
+                className="px-2.5 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               >
                 {devices.map((d, idx) => (
                   <option key={d.deviceId || idx} value={d.deviceId}>
@@ -420,10 +420,10 @@ export function VideoReplayModal({
               type="button"
               onClick={() => setMirrored((m) => !m)}
               title="Mirror Video Horizontally"
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-[10px] border transition-colors ${
                 mirrored
-                  ? 'bg-blue-600 border-blue-500 text-white'
-                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                  ? 'bg-[#4776AD] border-[#4776AD] text-white'
+                  : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916]'
               }`}
             >
               <FlipHorizontal2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -434,7 +434,7 @@ export function VideoReplayModal({
               <button
                 type="button"
                 onClick={onStopCamera}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-red-950/60 border border-red-800/70 text-red-200 hover:bg-red-900/60 transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-[10px] bg-[#C83E35]/10 border border-[#C83E35]/30 text-[#C83E35] dark:text-[#F26B61] hover:bg-[#C83E35]/18 transition-colors"
               >
                 <CameraOff className="w-3.5 h-3.5" aria-hidden="true" />
                 Stop Cam
@@ -443,7 +443,7 @@ export function VideoReplayModal({
               <button
                 type="button"
                 onClick={() => void onStartCamera()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-[10px] bg-[#32835C] hover:bg-[#296E4D] text-white transition-colors"
               >
                 <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                 Enable Mat Camera
@@ -454,7 +454,7 @@ export function VideoReplayModal({
               type="button"
               onClick={onClose}
               aria-label="Close replay modal"
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg bg-slate-900 border border-slate-700"
+              className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] rounded-[8px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] transition-colors"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -464,12 +464,12 @@ export function VideoReplayModal({
         {/* REPLAY STAGE */}
         <div className="mt-4 space-y-4">
           {cameraError && (
-            <div className="rounded-lg bg-red-950/60 border border-red-800 px-3.5 py-2.5 text-xs text-red-200">
+            <div className="rounded-[10px] bg-[#C83E35]/10 border border-[#C83E35]/30 px-3.5 py-2.5 text-xs text-[#C83E35] dark:text-[#F26B61] font-medium">
               {cameraError}
             </div>
           )}
 
-          <div className="relative rounded-xl overflow-hidden bg-[#050810] border border-slate-800 aspect-video flex items-center justify-center">
+          <div className="relative rounded-[16px] overflow-hidden bg-[#1D1B17] border border-[#D8D0C2] dark:border-[#302D28] aspect-video flex items-center justify-center">
             {currentFrame ? (
               <>
                 <img
@@ -477,26 +477,26 @@ export function VideoReplayModal({
                   alt={`Replay frame ${frameIndex + 1}`}
                   className={`w-full h-full object-contain ${mirrored ? '-scale-x-100' : ''}`}
                 />
-                <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-black/75 border border-white/10 text-xs font-mono-tabular text-white flex items-center gap-2">
-                  <span className="text-amber-300 font-bold">REPLAY {speed}x</span>
-                  <span className="text-slate-400">·</span>
+                <div className="absolute top-3 left-3 px-2.5 py-1 rounded-[8px] bg-[#27251F]/80 border border-white/15 text-xs font-mono-tabular text-white flex items-center gap-2">
+                  <span className="text-[#EDE5D2] font-bold">REPLAY {speed}x</span>
+                  <span className="text-white/50">·</span>
                   <span>{relSeconds}s</span>
-                  <span className="text-slate-400">·</span>
+                  <span className="text-white/50">·</span>
                   <span>Clock {currentFrame.clockLabel}</span>
                 </div>
-                <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-black/75 border border-white/10 text-[11px] font-mono-tabular text-slate-300">
+                <div className="absolute top-3 right-3 px-2.5 py-1 rounded-[8px] bg-[#27251F]/80 border border-white/15 text-[11px] font-mono-tabular text-white/90">
                   Frame {frameIndex + 1} / {frames.length}
                 </div>
               </>
             ) : (
               <div className="text-center px-6 space-y-3">
-                <Camera className="w-10 h-10 text-slate-600 mx-auto" aria-hidden="true" />
-                <div className="text-sm font-bold text-slate-200">
+                <Camera className="w-10 h-10 text-[#A09A90] dark:text-[#787268] mx-auto" aria-hidden="true" />
+                <div className="text-sm font-bold text-white">
                   {cameraActive
                     ? `Mat Camera Armed · ${bufferFrameCount} frames buffered`
                     : 'Mat Camera Replay Buffer is Off'}
                 </div>
-                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                <p className="text-xs text-[#D8D0C2] dark:text-[#3A372F] max-w-md mx-auto">
                   {cameraActive
                     ? 'Keep the mat camera armed while the bout runs, or load the frames captured so far into the slow-motion scrubber.'
                     : 'Click Enable Mat Camera above to record a rolling 15-second slow-motion buffer from your webcam or capture card.'}
@@ -505,7 +505,7 @@ export function VideoReplayModal({
                   <button
                     type="button"
                     onClick={() => void onStartCamera()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors"
                   >
                     <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                     Arm Mat Camera Now
@@ -516,7 +516,7 @@ export function VideoReplayModal({
                     <button
                       type="button"
                       onClick={onRefreshFrames}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors"
                     >
                       <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                       Load Buffered Frames ({bufferFrameCount})
@@ -529,7 +529,7 @@ export function VideoReplayModal({
 
           {/* SCRUBBER & SCORE EVENT MARKERS */}
           {frames.length > 0 && (
-            <div className="rounded-xl bg-[#090d16] border border-slate-800 p-4 space-y-3">
+            <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3">
               <div className="relative pt-1">
                 <input
                   type="range"
@@ -541,12 +541,12 @@ export function VideoReplayModal({
                     setFrameIndex(Number(e.target.value));
                   }}
                   aria-label="Scrub replay timeline"
-                  className="w-full accent-amber-400 cursor-pointer"
+                  className="w-full accent-[#B9954D] cursor-pointer"
                 />
 
                 {mappedMarkers.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                    <span className="text-[11px] text-slate-400 mr-1">Jump to Event:</span>
+                    <span className="text-[11px] text-[#716D65] dark:text-[#A8A298] mr-1">Jump to Event:</span>
                     {mappedMarkers.map((m) => (
                       <button
                         key={m.id}
@@ -557,12 +557,12 @@ export function VideoReplayModal({
                           const leadFrames = Math.round(1200 / CAPTURE_INTERVAL_MS);
                           setFrameIndex(Math.max(0, m.frameIdx - leadFrames));
                         }}
-                        className={`px-2 py-0.5 rounded text-[11px] font-semibold font-mono-tabular border transition-colors ${
+                        className={`px-2 py-0.5 rounded-[8px] text-[11px] font-semibold font-mono-tabular border transition-colors ${
                           m.side === 'aka'
-                            ? 'bg-red-950/60 border-red-700/70 text-red-200 hover:bg-red-900/70'
+                            ? 'bg-[#C83E35]/10 border-[#C83E35]/30 text-[#C83E35] dark:text-[#F26B61] hover:bg-[#C83E35]/18'
                             : m.side === 'ao'
-                              ? 'bg-blue-950/60 border-blue-700/70 text-blue-200 hover:bg-blue-900/70'
-                              : 'bg-amber-950/60 border-amber-700/70 text-amber-200 hover:bg-amber-900/70'
+                              ? 'bg-[#2861CE]/10 border-[#2861CE]/30 text-[#2861CE] dark:text-[#6CA2FF] hover:bg-[#2861CE]/18'
+                              : 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#D8D0C2] dark:border-[#302D28] text-[#A7833D] dark:text-[#D4AF63] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416]'
                         }`}
                       >
                         {m.clockLabel} · {m.label}
@@ -581,7 +581,7 @@ export function VideoReplayModal({
                       setPlaying(false);
                       setFrameIndex((i) => Math.max(0, i - Math.round(3000 / CAPTURE_INTERVAL_MS)));
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px]"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     -3s
@@ -593,7 +593,7 @@ export function VideoReplayModal({
                       setPlaying(false);
                       setFrameIndex((i) => Math.max(0, i - 1));
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px]"
                   >
                     <SkipBack className="w-3.5 h-3.5" aria-hidden="true" />
                     -1 Fr
@@ -607,7 +607,7 @@ export function VideoReplayModal({
                       }
                       setPlaying((p) => !p);
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors"
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-extrabold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors"
                   >
                     {playing ? (
                       <>
@@ -628,24 +628,24 @@ export function VideoReplayModal({
                       setPlaying(false);
                       setFrameIndex((i) => Math.min(frames.length - 1, i + 1));
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px]"
                   >
                     +1 Fr
                     <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
 
-                {/* SPEED PILLS */}
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-[#0F1624] border border-slate-700 text-xs font-mono-tabular">
+                {/* SPEED BUTTONS */}
+                <div className="inline-flex items-center p-0.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-mono-tabular">
                   {([0.25, 0.5, 1] as const).map((s) => (
                     <button
                       key={s}
                       type="button"
                       onClick={() => setSpeed(s)}
-                      className={`px-2.5 py-1 rounded font-semibold transition-colors ${
+                      className={`px-2.5 py-1 rounded-[8px] font-semibold transition-colors ${
                         speed === s
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'bg-[#B9954D] text-white'
+                          : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                       }`}
                     >
                       {s}x
@@ -657,12 +657,12 @@ export function VideoReplayModal({
           )}
 
           {/* OFFICIAL WKF VR RULING FOOTER */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
             {reviewSide && onResolveVr ? (
               <>
-                <div className="text-xs text-slate-300">
+                <div className="text-xs text-[#716D65] dark:text-[#A8A298]">
                   Official Ruling for{' '}
-                  <strong className={reviewSide === 'aka' ? 'text-red-300' : 'text-blue-300'}>
+                  <strong className={reviewSide === 'aka' ? 'text-[#C83E35] dark:text-[#F26B61]' : 'text-[#2861CE] dark:text-[#6CA2FF]'}>
                     {reviewSide === 'aka' ? 'AKA (Red)' : 'AO (Blue)'} VR Challenge
                   </strong>
                   :
@@ -674,7 +674,7 @@ export function VideoReplayModal({
                       onResolveVr(reviewSide, 'upheld');
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#32835C] hover:bg-[#296E4D] rounded-[10px] transition-colors"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                     VR Upheld (Keep Card)
@@ -685,7 +685,7 @@ export function VideoReplayModal({
                       onResolveVr(reviewSide, 'rejected');
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 rounded-lg transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#C83E35] hover:bg-[#B0342C] rounded-[10px] transition-colors"
                   >
                     <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
                     VR Rejected (Forfeit Card)
@@ -694,13 +694,13 @@ export function VideoReplayModal({
               </>
             ) : (
               <>
-                <span className="text-xs text-slate-400">
+                <span className="text-xs text-[#716D65] dark:text-[#A8A298]">
                   Tip: Use Left / Right arrow keys to step frame-by-frame.
                 </span>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] hover:bg-[#3A372F] dark:hover:bg-[#C9A45A] rounded-[10px] transition-colors"
                 >
                   Return to Live Match
                 </button>

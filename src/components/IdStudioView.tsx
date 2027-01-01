@@ -46,9 +46,11 @@ import {
 } from '../utils/idCardStudio';
 import { processCertificateTemplateFile } from '../utils/pdfPassesAndCerts';
 import { calcAge } from '../utils/tournament';
+import { StaffIdStudioPanel } from './StaffIdStudioPanel';
 
 interface IdStudioViewProps {
   state: TournamentState;
+  onOpenStaffImport?: () => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -115,7 +117,8 @@ const THEME_OPTIONS: Array<{
   },
 ];
 
-export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
+export function IdStudioView({ state, onOpenStaffImport, onNotify }: IdStudioViewProps) {
+  const [idCategory, setIdCategory] = useState<'athletes' | 'referees' | 'volunteers'>('athletes');
   const [settings, setSettings] = useState<IdCardSettings>(() => loadIdCardSettings());
   const [athletePhotos, setAthletePhotos] = useState<Record<string, string>>(() =>
     loadAthletePhotos(),
@@ -123,6 +126,9 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
   const [templatePreviewUrl, setTemplatePreviewUrl] = useState<string | null>(() =>
     loadIdTemplateImage(),
   );
+
+  const refereeStaff = (state.staff ?? []).filter((s) => s.role === 'referee');
+  const volunteerStaff = (state.staff ?? []).filter((s) => s.role === 'volunteer');
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -221,6 +227,30 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
     } finally {
       if (photoInputRef.current) photoInputRef.current.value = '';
     }
+  }
+
+  async function handleStaffPhotoUpload(staffId: string, file: File) {
+    try {
+      const processedUrl = await processAthletePhotoFile(file);
+      const nextPhotos = { ...athletePhotos, [staffId]: processedUrl };
+      const saved = saveAthletePhotos(nextPhotos);
+      if (!saved) {
+        onNotify('Browser photo storage is full. Clear unused photos first.', 'error');
+        return;
+      }
+      setAthletePhotos(nextPhotos);
+      onNotify('Attached ID photo.', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to load photo.', 'error');
+    }
+  }
+
+  function handleClearStaffPhoto(staffId: string, staffName: string) {
+    const copy = { ...athletePhotos };
+    delete copy[staffId];
+    saveAthletePhotos(copy);
+    setAthletePhotos(copy);
+    onNotify(`Cleared photo for ${staffName}.`, 'info');
   }
 
   function handleClearCurrentPhoto() {
@@ -459,11 +489,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
       {/* TOP BAR */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white flex items-center gap-2.5 font-display">
-            <CreditCard className="w-7 h-7 text-[#C6F36A]" />
+          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-2.5 font-display">
+            <CreditCard className="w-7 h-7 text-[#8A692B] dark:text-[#DFBE76]" />
             ID Studio
           </h1>
-          <p className="text-sm text-secondary-silver mt-1">
+          <p className="text-sm text-[#716D65] dark:text-[#A8A298] mt-1">
             Design official tournament ID cards or upload your own template. Includes athlete photo space, live scannable check-in QR, manual access areas, and manual signature blanks.
           </p>
         </div>
@@ -479,59 +509,101 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
               });
               onNotify('Reset ID card layout, QR, access areas & signature defaults.', 'info');
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-elevated-surface hover:bg-graphite border border-graphite text-xs font-bold text-secondary-silver hover:text-primary-white transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-bold text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Reset Defaults
           </button>
 
-          <button
-            type="button"
-            disabled={!currentAthlete || exporting !== null}
-            onClick={() => void handleDownloadSinglePdf()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-secondary-graphite text-xs font-bold disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5 text-blue-400" />
-            {exporting === 'single' ? 'Generating...' : 'Download Current ID'}
-          </button>
+          {idCategory === 'athletes' && (
+            <>
+              <button
+                type="button"
+                disabled={!currentAthlete || exporting !== null}
+                onClick={() => void handleDownloadSinglePdf()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-40 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-[#2861CE] dark:text-[#6CA2FF]" />
+                {exporting === 'single' ? 'Generating...' : 'Download Current ID'}
+              </button>
 
-          <button
-            type="button"
-            disabled={state.athletes.length === 0 || exporting !== null}
-            onClick={() => void handleDownloadAllPdf()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl btn-primary-lime text-xs font-extrabold disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {exporting === 'all'
-              ? 'Exporting...'
-              : `Export All IDs (${filteredAthletes.length || state.athletes.length})`}
-          </button>
+              <button
+                type="button"
+                disabled={state.athletes.length === 0 || exporting !== null}
+                onClick={() => void handleDownloadAllPdf()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#B9954D] hover:bg-[#A7833D] text-white text-xs font-bold disabled:opacity-40 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {exporting === 'all'
+                  ? 'Exporting...'
+                  : `Export All IDs (${filteredAthletes.length || state.athletes.length})`}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
+      {/* PASS CATEGORY SWITCHER: ATHLETES / REFEREES / VOLUNTEERS */}
+      <div className="inline-flex flex-wrap p-1 rounded-[12px] bg-[#F1EDE4] dark:bg-[#0C0D10] border border-[#E8E2D8] dark:border-[#262A33]">
+        {(
+          [
+            { id: 'athletes', label: `Athletes (${state.athletes.length})` },
+            { id: 'referees', label: `Referees (${refereeStaff.length})` },
+            { id: 'volunteers', label: `Volunteers (${volunteerStaff.length})` },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setIdCategory(tab.id)}
+            className={`px-4 py-1.5 text-xs font-bold rounded-[9px] transition-colors ${
+              idCategory === tab.id
+                ? 'bg-[#FFFFFF] dark:bg-[#1C1F26] text-[#27251F] dark:text-[#D4AF37] shadow-2xs'
+                : 'text-[#716D65] dark:text-[#9CA3AF] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {idCategory !== 'athletes' ? (
+        <StaffIdStudioPanel
+          role={idCategory === 'referees' ? 'referee' : 'volunteer'}
+          staffList={idCategory === 'referees' ? refereeStaff : volunteerStaff}
+          settings={settings}
+          photos={athletePhotos}
+          onUpdateSettings={updateSettings}
+          onUploadPhoto={handleStaffPhotoUpload}
+          onClearPhoto={handleClearStaffPhoto}
+          onOpenStaffImport={onOpenStaffImport}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {/* MODE CARDS (MIRRORS CERTIFICATE STUDIO) */}
       <div className="grid md:grid-cols-2 gap-3">
         <button
           type="button"
           onClick={() => updateField('mode', 'designed')}
-          className={`text-left rounded-xl border p-4 transition-all ${
+          className={`text-left rounded-2xl border p-4 transition-all ${
             settings.mode === 'designed'
-              ? 'bg-[#C6F36A]/10 border-[#C6F36A] shadow-lg'
-              : 'bg-card-surface border-graphite hover:border-slate-600'
+              ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] shadow-[0_1px_3px_rgba(39,37,31,0.06)]'
+              : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#E8E2D8] dark:border-[#22201D] hover:border-[#D8D0C2]'
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-[#C6F36A] flex items-center gap-1.5">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-[#8A692B] dark:text-[#DFBE76] flex items-center gap-1.5">
               <UserCheck className="w-4 h-4" />
               Built-In Accreditation Pass
             </span>
             {settings.mode === 'designed' && (
-              <span className="px-2 py-0.5 rounded bg-[#C6F36A] text-[#0B0D12] text-[10px] font-extrabold">
+              <span className="px-2 py-0.5 rounded bg-[#B9954D] text-white text-[10px] font-extrabold">
                 ACTIVE
               </span>
             )}
           </div>
-          <p className="text-xs text-secondary-silver mt-1.5">
+          <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-1.5">
             Clean lanyard/pass layout with photo box, live athlete check-in QR code, manual access zones, and manual signature space.
           </p>
         </button>
@@ -539,24 +611,24 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
         <button
           type="button"
           onClick={() => updateField('mode', 'template')}
-          className={`text-left rounded-xl border p-4 transition-all ${
+          className={`text-left rounded-2xl border p-4 transition-all ${
             settings.mode === 'template'
-              ? 'bg-blue-950/35 border-blue-400 shadow-lg'
-              : 'bg-card-surface border-graphite hover:border-slate-600'
+              ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#4776AD] shadow-[0_1px_3px_rgba(39,37,31,0.06)]'
+              : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#E8E2D8] dark:border-[#22201D] hover:border-[#D8D0C2]'
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-blue-300 flex items-center gap-1.5">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-[#2861CE] dark:text-[#6CA2FF] flex items-center gap-1.5">
               <ImagePlus className="w-4 h-4" />
               Attach Your Own ID Template (Auto-Fill)
             </span>
             {settings.mode === 'template' && (
-              <span className="px-2 py-0.5 rounded bg-blue-500 text-white text-[10px] font-extrabold">
+              <span className="px-2 py-0.5 rounded bg-[#2861CE] text-white text-[10px] font-extrabold">
                 ACTIVE
               </span>
             )}
           </div>
-          <p className="text-xs text-secondary-silver mt-1.5">
+          <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-1.5">
             Upload your custom ID card artwork (PNG/JPG/SVG) and drag Photo Box, Check-In QR Code, Manual Access Areas, Signature Space &amp; Text onto it.
           </p>
         </button>
@@ -567,19 +639,19 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
         {/* LEFT COLUMN: OPTIONS */}
         <div className="xl:col-span-5 space-y-5">
           {/* 1. ATHLETE PHOTO & PASS SELECTION */}
-          <div className="rounded-xl bg-card-surface border border-graphite p-4 space-y-3 text-xs">
+          <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 text-xs shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
             <div className="flex items-center justify-between gap-2">
-              <div className="font-extrabold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-[#C6F36A]" />
+              <div className="font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-[#8A692B] dark:text-[#DFBE76]" />
                 Athlete Photo &amp; Pass Selection
               </div>
-              <span className="text-[11px] font-mono-tabular text-secondary-silver">
+              <span className="text-[11px] font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
                 {attachedPhotoCount} photo(s) attached
               </span>
             </div>
 
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-secondary-silver absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[#A09A90] dark:text-[#787268] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchTerm}
@@ -588,7 +660,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   setSelectedIndex(0);
                 }}
                 placeholder="Search athlete by name, dojo, or division..."
-                className="w-full pl-9 pr-3 py-2 bg-graphite-main border border-graphite rounded-lg text-white focus:outline-none focus:border-[#C6F36A]"
+                className="w-full pl-9 pr-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               />
             </div>
 
@@ -601,23 +673,23 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                     key={athlete.id}
                     type="button"
                     onClick={() => setSelectedIndex(idx)}
-                    className={`w-full text-left px-3 py-2 rounded-lg border transition-all flex items-center justify-between gap-2 ${
+                    className={`w-full text-left px-3 py-2 rounded-xl border transition-all flex items-center justify-between gap-2 ${
                       isSelected
-                        ? 'bg-[#C6F36A]/10 border-[#C6F36A] text-white'
-                        : 'bg-graphite-main/70 border-graphite text-slate-300 hover:border-slate-600'
+                        ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] text-[#27251F] dark:text-[#F5F2EB]'
+                        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D8D0C2]'
                     }`}
                   >
                     <div className="min-w-0">
                       <div className="font-bold truncate">{athlete.name}</div>
-                      <div className="text-[10px] text-secondary-silver truncate font-mono-tabular">
+                      <div className="text-[10px] text-[#716D65] dark:text-[#A8A298] truncate font-mono-tabular">
                         {athlete.dojo} · {getAthletePassCode(athlete.id)}
                       </div>
                     </div>
                     <span
                       className={`text-[10px] font-mono-tabular shrink-0 px-1.5 py-0.5 rounded ${
                         hasPic
-                          ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-700/50'
-                          : 'text-secondary-silver'
+                          ? 'bg-[#EBF5F0] dark:bg-[#0E2118] text-[#296D4C] dark:text-[#5AD197] border border-[#32835C]/40'
+                          : 'text-[#A09A90] dark:text-[#787268]'
                       }`}
                     >
                       {hasPic ? 'Photo Ready' : 'Blank Frame'}
@@ -626,19 +698,19 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 );
               })}
               {filteredAthletes.length === 0 && (
-                <div className="py-5 text-center text-secondary-silver">
+                <div className="py-5 text-center text-[#716D65] dark:text-[#A8A298]">
                   No athletes match your search.
                 </div>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-graphite">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={!currentAthlete}
                   onClick={() => photoInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-bold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#2861CE] hover:bg-[#2050AE] disabled:opacity-40 text-white font-bold transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   {currentPhotoUrl ? 'Replace Pic' : 'Upload Athlete Pic'}
@@ -648,7 +720,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                     type="button"
                     onClick={handleClearCurrentPhoto}
                     title="Remove photo"
-                    className="p-1.5 rounded-lg bg-graphite-main hover:bg-rose-950 border border-graphite text-secondary-silver hover:text-rose-300"
+                    className="p-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#FCEEEC] border border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] hover:text-[#C83E35] transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -663,11 +735,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-secondary-silver font-semibold">Card Role:</span>
+                <span className="text-[#716D65] dark:text-[#A8A298] font-semibold">Card Role:</span>
                 <select
                   value={settings.defaultRole}
                   onChange={(e) => updateField('defaultRole', e.target.value)}
-                  className="px-2.5 py-1.5 bg-graphite-main border border-graphite rounded-lg text-white font-bold uppercase focus:outline-none focus:border-[#C6F36A]"
+                  className="px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] font-bold uppercase focus:outline-none focus:border-[#B9954D]"
                 >
                   <option value="ATHLETE">ATHLETE</option>
                   <option value="COACH">COACH</option>
@@ -681,23 +753,23 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
           </div>
 
           {/* 2. MANUAL ACCESS AREAS */}
-          <div className="rounded-xl bg-card-surface border border-graphite p-4 space-y-3 text-xs">
+          <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 text-xs shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="font-extrabold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <div className="font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#32835C] dark:text-[#4BC489]" />
                   Manual Access Areas
                 </div>
-                <p className="text-[11px] text-secondary-silver mt-0.5">
+                <p className="text-[11px] text-[#716D65] dark:text-[#A8A298] mt-0.5">
                   Enter tournament access areas manually (e.g. code &ldquo;1&rdquo;, &ldquo;FOP&rdquo;, &ldquo;VIP&rdquo;). Toggle which appear on passes.
                 </p>
               </div>
-              <label className="inline-flex items-center gap-1.5 text-slate-300 font-semibold cursor-pointer shrink-0">
+              <label className="inline-flex items-center gap-1.5 text-[#27251F] dark:text-[#F5F2EB] font-semibold cursor-pointer shrink-0">
                 <input
                   type="checkbox"
                   checked={settings.showAccessZones}
                   onChange={(e) => updateField('showAccessZones', e.target.checked)}
-                  className="rounded border-slate-700 bg-graphite-main accent-[#C6F36A]"
+                  className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#B9954D]"
                 />
                 Show
               </label>
@@ -709,7 +781,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 value={newZoneCode}
                 onChange={(e) => setNewZoneCode(e.target.value)}
                 placeholder="CODE"
-                className="w-20 px-2.5 py-1.5 bg-graphite-main border border-graphite rounded-lg text-white font-mono-tabular uppercase focus:outline-none focus:border-[#C6F36A]"
+                className="w-20 px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular uppercase focus:outline-none focus:border-[#B9954D]"
               />
               <input
                 type="text"
@@ -722,18 +794,18 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   }
                 }}
                 placeholder="Access area name (e.g. Tatami FOP)"
-                className="flex-1 px-2.5 py-1.5 bg-graphite-main border border-graphite rounded-lg text-white focus:outline-none focus:border-[#C6F36A]"
+                className="flex-1 px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               />
               <input
                 type="color"
                 value={newZoneColor}
                 onChange={(e) => setNewZoneColor(e.target.value)}
-                className="w-8 h-8 p-0.5 bg-graphite-main border border-graphite rounded-lg cursor-pointer shrink-0"
+                className="w-8 h-8 p-0.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg cursor-pointer shrink-0"
               />
               <button
                 type="button"
                 onClick={handleAddAccessArea}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[10px] bg-[#32835C] hover:bg-[#296D4C] text-white font-bold shrink-0 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add
@@ -748,7 +820,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 return (
                   <div
                     key={zone.id}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-graphite-main/70 border border-graphite"
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D]"
                   >
                     <input
                       type="checkbox"
@@ -762,24 +834,24 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                         )
                       }
                       title="Include on passes"
-                      className="rounded border-slate-700 bg-graphite-main accent-emerald-500"
+                      className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#32835C]"
                     />
                     <span
                       className="w-3 h-3 rounded-sm shrink-0"
                       style={{ backgroundColor: zone.color }}
                     />
-                    <span className="px-1.5 py-0.5 rounded bg-card-surface border border-graphite font-mono-tabular font-bold text-white">
+                    <span className="px-1.5 py-0.5 rounded bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] font-mono-tabular font-bold text-[#27251F] dark:text-[#F5F2EB]">
                       {zone.code}
                     </span>
-                    <span className="flex-1 text-slate-200 truncate">{zone.name}</span>
+                    <span className="flex-1 text-[#27251F] dark:text-[#F5F2EB] truncate">{zone.name}</span>
                     {currentAthlete && zone.enabled && (
                       <button
                         type="button"
                         onClick={() => handleToggleZoneForCurrentAthlete(zone.id)}
                         className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
                           activeForThisId
-                            ? 'bg-amber-950/60 border-amber-600/60 text-amber-300'
-                            : 'bg-card-surface border-graphite text-slate-500'
+                            ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/60 text-[#8A692B] dark:text-[#DFBE76]'
+                            : 'bg-[#F7F4ED] dark:bg-[#000000] border-[#E8E2D8] dark:border-[#22201D] text-[#A09A90] dark:text-[#787268]'
                         }`}
                         title="Toggle this access zone for the currently previewed athlete"
                       >
@@ -794,7 +866,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                           settings.accessAreas.filter((z) => z.id !== zone.id),
                         )
                       }
-                      className="p-1 text-slate-500 hover:text-rose-400"
+                      className="p-1 text-[#A09A90] dark:text-[#787268] hover:text-[#C83E35]"
                       title="Delete access zone"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -806,24 +878,24 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
           </div>
 
           {/* 3. SIGNATURE BLANKS (EXACT CERTIFICATE STUDIO DESIGN) */}
-          <div className="rounded-xl bg-card-surface border border-graphite p-4 space-y-3 text-xs">
+          <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 text-xs shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="font-extrabold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
-                  <PenTool className="w-3.5 h-3.5 text-amber-400" />
+                <div className="font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+                  <PenTool className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
                   Signature Blanks ({settings.signatories.length}/3)
                 </div>
-                <p className="text-[11px] text-secondary-silver mt-0.5">
+                <p className="text-[11px] text-[#716D65] dark:text-[#A8A298] mt-0.5">
                   Clean blanks are reserved above each line for hand signatures or federation stamps.
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <label className="inline-flex items-center gap-1 text-slate-300 font-semibold cursor-pointer">
+                <label className="inline-flex items-center gap-1 text-[#27251F] dark:text-[#F5F2EB] font-semibold cursor-pointer">
                   <input
                     type="checkbox"
                     checked={settings.showSignatureBox}
                     onChange={(e) => updateField('showSignatureBox', e.target.checked)}
-                    className="rounded border-slate-700 bg-graphite-main accent-[#C6F36A]"
+                    className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#B9954D]"
                   />
                   Show
                 </label>
@@ -831,7 +903,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   type="button"
                   disabled={settings.signatories.length >= 3}
                   onClick={() => handleAddSignatory('Authorized Signature')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] bg-[#32835C] hover:bg-[#296D4C] disabled:opacity-40 text-white font-bold transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add Blank
@@ -854,8 +926,8 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                         onClick={() => handleAddSignatory(preset)}
                         className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
                           alreadyAdded
-                            ? 'bg-amber-950/50 border-amber-600/60 text-amber-300'
-                            : 'bg-graphite-main hover:bg-elevated-surface border-graphite text-slate-300 disabled:opacity-40'
+                            ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/60 text-[#8A692B] dark:text-[#DFBE76]'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-40'
                         }`}
                       >
                         {alreadyAdded ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
@@ -866,7 +938,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 </div>
 
                 {settings.signatories.length === 0 ? (
-                  <div className="py-3 text-center text-secondary-silver border border-dashed border-graphite rounded-lg">
+                  <div className="py-3 text-center text-[#716D65] dark:text-[#A8A298] border border-dashed border-[#D8D0C2] dark:border-[#302D28] rounded-lg">
                     No signature blanks selected. Click a preset above or &quot;Add Blank&quot;.
                   </div>
                 ) : (
@@ -874,10 +946,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                     {settings.signatories.map((sig, idx) => (
                       <div
                         key={sig.id}
-                        className="rounded-lg bg-graphite-main border border-graphite p-2.5 space-y-2"
+                        className="rounded-lg bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-2.5 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] font-extrabold uppercase text-amber-300">
+                          <span className="text-[10px] font-extrabold uppercase text-[#8A692B] dark:text-[#DFBE76]">
                             Signature Blank #{idx + 1}
                           </span>
                           <div className="flex items-center gap-1">
@@ -886,7 +958,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                               disabled={idx === 0}
                               onClick={() => handleMoveSignatory(idx, -1)}
                               title="Move Left"
-                              className="p-1 rounded bg-elevated-surface hover:bg-graphite disabled:opacity-30 text-slate-300"
+                              className="p-1 rounded bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] disabled:opacity-30 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]"
                             >
                               <ArrowLeft className="w-3 h-3" />
                             </button>
@@ -895,7 +967,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                               disabled={idx === settings.signatories.length - 1}
                               onClick={() => handleMoveSignatory(idx, 1)}
                               title="Move Right"
-                              className="p-1 rounded bg-elevated-surface hover:bg-graphite disabled:opacity-30 text-slate-300"
+                              className="p-1 rounded bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] disabled:opacity-30 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]"
                             >
                               <ArrowRight className="w-3 h-3" />
                             </button>
@@ -903,7 +975,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                               type="button"
                               onClick={() => handleRemoveSignatory(sig.id)}
                               title="Remove Signature Blank"
-                              className="p-1 rounded bg-elevated-surface hover:bg-rose-900 text-slate-400 hover:text-rose-300"
+                              className="p-1 rounded bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] hover:bg-[#FCEEEC] text-[#716D65] dark:text-[#A8A298] hover:text-[#C83E35]"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -912,7 +984,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
 
                         <div className="grid grid-cols-2 gap-2">
                           <div>
-                            <label className="block text-[10px] text-secondary-silver mb-0.5">
+                            <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                               Role / Title (Required)
                             </label>
                             <input
@@ -922,11 +994,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                                 handleUpdateSignatory(sig.id, { roleTitle: e.target.value })
                               }
                               placeholder="e.g. Tournament Director"
-                              className="w-full px-2.5 py-1.5 bg-card-surface border border-graphite rounded text-white text-xs focus:outline-none focus:border-[#C6F36A]"
+                              className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg text-[#27251F] dark:text-[#F5F2EB] text-xs focus:outline-none focus:border-[#B9954D]"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] text-secondary-silver mb-0.5">
+                            <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                               Printed Name (Optional)
                             </label>
                             <input
@@ -936,7 +1008,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                                 handleUpdateSignatory(sig.id, { printedName: e.target.value })
                               }
                               placeholder="Blank for hand signature"
-                              className="w-full px-2.5 py-1.5 bg-card-surface border border-graphite rounded text-white text-xs focus:outline-none focus:border-[#C6F36A]"
+                              className="w-full px-2.5 py-1.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg text-[#27251F] dark:text-[#F5F2EB] text-xs focus:outline-none focus:border-[#B9954D]"
                             />
                           </div>
                         </div>
@@ -949,9 +1021,9 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
           </div>
 
           {/* 4. CARD LAYOUT, QR & BRANDING */}
-          <div className="rounded-xl bg-card-surface border border-graphite p-4 space-y-3 text-xs">
-            <div className="font-extrabold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
-              <Palette className="w-3.5 h-3.5 text-[#C6F36A]" />
+          <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 text-xs shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+            <div className="font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
               Card Layout, Check-In QR &amp; Branding
             </div>
 
@@ -959,10 +1031,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
               <button
                 type="button"
                 onClick={() => updateField('orientation', 'portrait')}
-                className={`py-2 px-3 rounded-lg border text-left font-bold transition-colors ${
+                className={`py-2 px-3 rounded-[10px] border text-left font-bold transition-colors ${
                   settings.orientation === 'portrait'
-                    ? 'bg-blue-950/60 border-blue-400 text-white'
-                    : 'bg-graphite-main border-graphite text-secondary-silver hover:text-white'
+                    ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] text-[#2861CE] dark:text-[#6CA2FF]'
+                    : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                 }`}
               >
                 Portrait Lanyard (90&times;128mm)
@@ -970,10 +1042,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
               <button
                 type="button"
                 onClick={() => updateField('orientation', 'landscape')}
-                className={`py-2 px-3 rounded-lg border text-left font-bold transition-colors ${
+                className={`py-2 px-3 rounded-[10px] border text-left font-bold transition-colors ${
                   settings.orientation === 'landscape'
-                    ? 'bg-blue-950/60 border-blue-400 text-white'
-                    : 'bg-graphite-main border-graphite text-secondary-silver hover:text-white'
+                    ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] text-[#2861CE] dark:text-[#6CA2FF]'
+                    : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                 }`}
               >
                 Landscape Pass (92&times;62mm)
@@ -982,7 +1054,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
 
             <div className="grid sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-secondary-silver font-semibold mb-1">
+                <label className="block text-[#716D65] dark:text-[#A8A298] font-semibold mb-1">
                   Athlete Check-In QR Payload
                 </label>
                 <select
@@ -990,19 +1062,19 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   onChange={(e) =>
                     updateField('qrMode', e.target.value as 'smart-link' | 'offline-text')
                   }
-                  className="w-full px-3 py-2 bg-graphite-main border border-graphite rounded-lg text-white focus:outline-none focus:border-[#C6F36A]"
+                  className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                 >
                   <option value="smart-link">Live + Offline Profile URL</option>
                   <option value="offline-text">Zero-Internet Text QR Pass</option>
                 </select>
               </div>
               <div className="flex flex-col justify-end pb-1.5">
-                <label className="inline-flex items-center gap-2 text-slate-200 font-semibold cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-[#27251F] dark:text-[#F5F2EB] font-semibold cursor-pointer">
                   <input
                     type="checkbox"
                     checked={settings.showQrCode}
                     onChange={(e) => updateField('showQrCode', e.target.checked)}
-                    className="rounded border-slate-700 bg-graphite-main accent-[#C6F36A]"
+                    className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#B9954D]"
                   />
                   Include Athlete Check-In QR
                 </label>
@@ -1010,23 +1082,23 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
             </div>
 
             <div className="flex flex-wrap gap-4 pt-1">
-              <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-[#27251F] dark:text-[#F5F2EB] cursor-pointer">
                 <input
                   type="radio"
                   name="photoMode"
                   checked={settings.photoMode === 'blank-frame'}
                   onChange={() => updateField('photoMode', 'blank-frame')}
-                  className="accent-[#C6F36A]"
+                  className="accent-[#B9954D]"
                 />
                 Blank Photo Frame (Print &amp; Paste)
               </label>
-              <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-[#27251F] dark:text-[#F5F2EB] cursor-pointer">
                 <input
                   type="radio"
                   name="photoMode"
                   checked={settings.photoMode === 'initials'}
                   onChange={() => updateField('photoMode', 'initials')}
-                  className="accent-[#C6F36A]"
+                  className="accent-[#B9954D]"
                 />
                 Monogram Initials Fallback
               </label>
@@ -1034,53 +1106,53 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
 
             <div className="grid sm:grid-cols-2 gap-3 pt-1">
               <div className="sm:col-span-2">
-                <label className="block text-secondary-silver font-semibold mb-1">
+                <label className="block text-[#716D65] dark:text-[#A8A298] font-semibold mb-1">
                   Tournament Title
                 </label>
                 <input
                   type="text"
                   value={settings.tournamentTitle}
                   onChange={(e) => updateField('tournamentTitle', e.target.value)}
-                  className="w-full px-3 py-2 bg-graphite-main border border-graphite rounded-lg text-white focus:outline-none focus:border-[#C6F36A]"
+                  className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                 />
               </div>
               <div>
-                <label className="block text-secondary-silver font-semibold mb-1">
+                <label className="block text-[#716D65] dark:text-[#A8A298] font-semibold mb-1">
                   Subtitle
                 </label>
                 <input
                   type="text"
                   value={settings.subtitle}
                   onChange={(e) => updateField('subtitle', e.target.value)}
-                  className="w-full px-3 py-2 bg-graphite-main border border-graphite rounded-lg text-white focus:outline-none focus:border-[#C6F36A]"
+                  className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                 />
               </div>
               <div>
-                <label className="block text-secondary-silver font-semibold mb-1">
+                <label className="block text-[#716D65] dark:text-[#A8A298] font-semibold mb-1">
                   Venue / Dates
                 </label>
                 <input
                   type="text"
                   value={settings.venueDates}
                   onChange={(e) => updateField('venueDates', e.target.value)}
-                  className="w-full px-3 py-2 bg-graphite-main border border-graphite rounded-lg text-white focus:outline-none focus:border-[#C6F36A]"
+                  className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                 />
               </div>
             </div>
 
             {settings.mode === 'designed' && (
-              <div className="pt-2 border-t border-graphite space-y-2.5">
-                <div className="text-slate-300 font-semibold">Card Color Theme</div>
+              <div className="pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17] space-y-2.5">
+                <div className="text-[#27251F] dark:text-[#F5F2EB] font-semibold">Card Color Theme</div>
                 <div className="grid grid-cols-2 gap-2">
                   {THEME_OPTIONS.map((t) => (
                     <button
                       key={t.id}
                       type="button"
                       onClick={() => updateField('theme', t.id)}
-                      className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors ${
+                      className={`flex items-center gap-2 px-2.5 py-2 rounded-[10px] border text-left transition-colors ${
                         settings.theme === t.id
-                          ? 'bg-elevated-surface border-[#C6F36A] text-white font-bold'
-                          : 'bg-graphite-main/60 border-graphite text-slate-300 hover:border-slate-600'
+                          ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] text-[#27251F] dark:text-[#F5F2EB] font-bold'
+                          : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] hover:border-[#D8D0C2] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                       }`}
                     >
                       <span className={`w-3.5 h-3.5 rounded-full border shrink-0 ${t.dot}`} />
@@ -1091,7 +1163,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
               </div>
             )}
 
-            <div className="flex flex-wrap gap-4 pt-1 border-t border-graphite">
+            <div className="flex flex-wrap gap-4 pt-1 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
               {[
                 { label: 'Dojo', checked: settings.showDojo, key: 'showDojo' as const },
                 { label: 'Division', checked: settings.showDivision, key: 'showDivision' as const },
@@ -1100,13 +1172,13 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
               ].map((item) => (
                 <label
                   key={item.key}
-                  className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer pt-1"
+                  className="inline-flex items-center gap-1.5 text-[#27251F] dark:text-[#F5F2EB] cursor-pointer pt-1"
                 >
                   <input
                     type="checkbox"
                     checked={item.checked}
                     onChange={(e) => updateField(item.key, e.target.checked)}
-                    className="rounded border-slate-700 bg-graphite-main accent-[#C6F36A]"
+                    className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#B9954D]"
                   />
                   {item.label}
                 </label>
@@ -1116,13 +1188,13 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
 
           {/* 5. CUSTOM TEMPLATE UPLOAD & AUTO-FILL CONTROLS */}
           {settings.mode === 'template' && (
-            <div className="rounded-xl bg-card-surface border border-blue-700/50 p-4 space-y-4 text-xs">
+            <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#2861CE]/30 p-4 space-y-4 text-xs shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="font-extrabold uppercase tracking-wider text-blue-300">
+                  <div className="font-extrabold uppercase tracking-wider text-[#2861CE] dark:text-[#6CA2FF]">
                     Attached ID Card Template
                   </div>
-                  <div className="text-[11px] text-secondary-silver truncate max-w-[230px]">
+                  <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate max-w-[230px]">
                     {settings.templateFileName
                       ? `Loaded: ${settings.templateFileName}`
                       : 'No template image attached yet'}
@@ -1134,7 +1206,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                     type="button"
                     disabled={uploadingTemplate}
                     onClick={() => templateInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#2861CE] hover:bg-[#2050AE] text-white font-bold transition-colors"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     {templatePreviewUrl ? 'Replace File' : 'Attach Template'}
@@ -1143,7 +1215,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                     <button
                       type="button"
                       onClick={handleClearTemplate}
-                      className="p-1.5 rounded-lg bg-graphite-main hover:bg-rose-950 border border-graphite text-slate-300 hover:text-rose-300"
+                      className="p-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#FCEEEC] border border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] hover:text-[#C83E35] transition-colors"
                       title="Remove attached template"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1159,9 +1231,9 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 </div>
               </div>
 
-              <div className="space-y-2 pt-2 border-t border-graphite">
+              <div className="space-y-2 pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-300">
+                  <span className="font-bold text-[#27251F] dark:text-[#F5F2EB]">
                     Auto-Fill Elements (Click to style, drag on preview)
                   </span>
                   <button
@@ -1169,7 +1241,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                     onClick={() =>
                       updateField('templateFields', getDefaultIdTemplateFields())
                     }
-                    className="text-[11px] text-blue-400 hover:text-blue-300 font-semibold"
+                    className="text-[11px] text-[#2861CE] dark:text-[#6CA2FF] hover:text-[#2050AE] font-semibold"
                   >
                     Reset Positions
                   </button>
@@ -1178,10 +1250,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 <div className="grid grid-cols-2 gap-1.5">
                   {/* Photo Box */}
                   <div
-                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                       selectedField === 'photoBox'
-                        ? 'bg-blue-950/60 border-blue-500 text-white'
-                        : 'bg-graphite-main border-graphite text-slate-300'
+                        ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] text-[#27251F] dark:text-[#F5F2EB]'
+                        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D8D0C2]'
                     }`}
                     onClick={() => setSelectedField('photoBox')}
                   >
@@ -1205,7 +1277,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                           });
                           setSelectedField('photoBox');
                         }}
-                        className="rounded border-slate-700 bg-card-surface accent-blue-500"
+                        className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#2861CE]"
                       />
                       <span className="font-semibold">Photo Box</span>
                     </label>
@@ -1213,10 +1285,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
 
                   {/* Check-In QR */}
                   <div
-                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                       selectedField === 'qrCode'
-                        ? 'bg-blue-950/60 border-blue-500 text-white'
-                        : 'bg-graphite-main border-graphite text-slate-300'
+                        ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] text-[#27251F] dark:text-[#F5F2EB]'
+                        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D8D0C2]'
                     }`}
                     onClick={() => setSelectedField('qrCode')}
                   >
@@ -1240,7 +1312,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                           });
                           setSelectedField('qrCode');
                         }}
-                        className="rounded border-slate-700 bg-card-surface accent-blue-500"
+                        className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#2861CE]"
                       />
                       <span className="font-semibold">Check-In QR</span>
                     </label>
@@ -1252,10 +1324,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                     return (
                       <div
                         key={fm.key}
-                        className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                        className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                           isSelected
-                            ? 'bg-blue-950/60 border-blue-500 text-white'
-                            : 'bg-graphite-main border-graphite text-slate-300'
+                            ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] text-[#27251F] dark:text-[#F5F2EB]'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D8D0C2]'
                         }`}
                         onClick={() => setSelectedField(fm.key)}
                       >
@@ -1270,7 +1342,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                               updateTemplateTextField(fm.key, { enabled: e.target.checked });
                               setSelectedField(fm.key);
                             }}
-                            className="rounded border-slate-700 bg-card-surface accent-blue-500"
+                            className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#2861CE]"
                           />
                           <span className="truncate font-semibold">{fm.label}</span>
                         </label>
@@ -1279,10 +1351,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   })}
 
                   <div
-                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                       selectedField === 'accessZones'
-                        ? 'bg-blue-950/60 border-blue-500 text-white'
-                        : 'bg-graphite-main border-graphite text-slate-300'
+                        ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] text-[#27251F] dark:text-[#F5F2EB]'
+                        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D8D0C2]'
                     }`}
                     onClick={() => setSelectedField('accessZones')}
                   >
@@ -1306,17 +1378,17 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                           });
                           setSelectedField('accessZones');
                         }}
-                        className="rounded border-slate-700 bg-card-surface accent-blue-500"
+                        className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#2861CE]"
                       />
                       <span className="font-semibold">Access Zones</span>
                     </label>
                   </div>
 
                   <div
-                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                       selectedField === 'signatures'
-                        ? 'bg-blue-950/60 border-blue-500 text-white'
-                        : 'bg-graphite-main border-graphite text-slate-300'
+                        ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] text-[#27251F] dark:text-[#F5F2EB]'
+                        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D8D0C2]'
                     }`}
                     onClick={() => setSelectedField('signatures')}
                   >
@@ -1340,7 +1412,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                           });
                           setSelectedField('signatures');
                         }}
-                        className="rounded border-slate-700 bg-card-surface accent-blue-500"
+                        className="rounded border-[#D8D0C2] dark:border-[#302D28] accent-[#2861CE]"
                       />
                       <span className="font-semibold">Signature Row</span>
                     </label>
@@ -1349,9 +1421,9 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
 
                 {/* Selected element size/style controls */}
                 {selectedField === 'photoBox' && (
-                  <div className="rounded-lg bg-graphite-main border border-graphite p-3 grid grid-cols-2 gap-3">
+                  <div className="rounded-lg bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-[10px] text-secondary-silver mb-0.5">
+                      <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                         Width (%): {settings.templateFields.photoBox.wPct}%
                       </label>
                       <input
@@ -1371,11 +1443,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                             },
                           })
                         }
-                        className="w-full accent-blue-500"
+                        className="w-full accent-[#2861CE]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-secondary-silver mb-0.5">
+                      <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                         Height (%): {settings.templateFields.photoBox.hPct}%
                       </label>
                       <input
@@ -1395,15 +1467,15 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                             },
                           })
                         }
-                        className="w-full accent-blue-500"
+                        className="w-full accent-[#2861CE]"
                       />
                     </div>
                   </div>
                 )}
 
                 {selectedField === 'qrCode' && (
-                  <div className="rounded-lg bg-graphite-main border border-graphite p-3">
-                    <label className="block text-[10px] text-secondary-silver mb-0.5">
+                  <div className="rounded-lg bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3">
+                    <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                       QR Code Size (%): {settings.templateFields.qrCode.sizePct}%
                     </label>
                     <input
@@ -1423,7 +1495,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                           },
                         })
                       }
-                      className="w-full accent-blue-500"
+                      className="w-full accent-[#2861CE]"
                     />
                   </div>
                 )}
@@ -1433,13 +1505,13 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   selectedField !== 'qrCode' &&
                   selectedField !== 'accessZones' &&
                   selectedField !== 'signatures' && (
-                    <div className="rounded-lg bg-graphite-main border border-graphite p-3 space-y-2.5">
-                      <div className="text-[11px] font-bold text-blue-300">
+                    <div className="rounded-lg bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 space-y-2.5">
+                      <div className="text-[11px] font-bold text-[#2861CE] dark:text-[#6CA2FF]">
                         Styling: {TEMPLATE_TEXT_FIELDS.find((f) => f.key === selectedField)?.label}
                       </div>
                       <div className="grid grid-cols-3 gap-2">
                         <div>
-                          <label className="block text-[10px] text-secondary-silver mb-0.5">
+                          <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                             Font Size (pt)
                           </label>
                           <input
@@ -1455,11 +1527,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                                 },
                               )
                             }
-                            className="w-full px-2 py-1 bg-card-surface border border-graphite rounded text-white"
+                            className="w-full px-2 py-1 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#2861CE]"
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] text-secondary-silver mb-0.5">
+                          <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                             Color
                           </label>
                           <input
@@ -1471,11 +1543,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                                 { color: e.target.value },
                               )
                             }
-                            className="w-full h-[26px] px-0.5 bg-card-surface border border-graphite rounded cursor-pointer"
+                            className="w-full h-[26px] px-0.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg cursor-pointer"
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] text-secondary-silver mb-0.5">
+                          <label className="block text-[10px] text-[#716D65] dark:text-[#A8A298] mb-0.5">
                             Align
                           </label>
                           <select
@@ -1486,7 +1558,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                                 { align: e.target.value as 'left' | 'center' | 'right' },
                               )
                             }
-                            className="w-full px-2 py-1 bg-card-surface border border-graphite rounded text-white"
+                            className="w-full px-2 py-1 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#2861CE]"
                           >
                             <option value="left">Left</option>
                             <option value="center">Center</option>
@@ -1496,7 +1568,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                       </div>
                       <div className="flex items-center justify-between gap-3 pt-1">
                         <div className="flex items-center gap-3">
-                          <label className="inline-flex items-center gap-1 cursor-pointer text-slate-300">
+                          <label className="inline-flex items-center gap-1 cursor-pointer text-[#27251F] dark:text-[#F5F2EB]">
                             <input
                               type="checkbox"
                               checked={activeTextCfg.bold}
@@ -1506,10 +1578,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                                   { bold: e.target.checked },
                                 )
                               }
+                              className="accent-[#2861CE]"
                             />
                             Bold
                           </label>
-                          <label className="inline-flex items-center gap-1 cursor-pointer text-slate-300">
+                          <label className="inline-flex items-center gap-1 cursor-pointer text-[#27251F] dark:text-[#F5F2EB]">
                             <input
                               type="checkbox"
                               checked={activeTextCfg.uppercase}
@@ -1519,11 +1592,12 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                                   { uppercase: e.target.checked },
                                 )
                               }
+                              className="accent-[#2861CE]"
                             />
                             UPPERCASE
                           </label>
                         </div>
-                        <span className="font-mono-tabular text-[10px] text-secondary-silver">
+                        <span className="font-mono-tabular text-[10px] text-[#716D65] dark:text-[#A8A298]">
                           X: {activeTextCfg.xPct.toFixed(0)}% · Y: {activeTextCfg.yPct.toFixed(0)}%
                         </span>
                       </div>
@@ -1531,9 +1605,9 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   )}
 
                 {selectedField === 'signatures' && (
-                  <div className="rounded-lg bg-graphite-main border border-graphite p-3 flex items-center justify-between gap-3">
+                  <div className="rounded-lg bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <label className="text-[11px] text-slate-300 font-semibold">
+                      <label className="text-[11px] text-[#27251F] dark:text-[#F5F2EB] font-semibold">
                         Line &amp; Label Color:
                       </label>
                       <input
@@ -1551,10 +1625,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                             },
                           })
                         }
-                        className="w-10 h-6 bg-card-surface border border-graphite rounded cursor-pointer"
+                        className="w-10 h-6 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded cursor-pointer"
                       />
                     </div>
-                    <span className="font-mono-tabular text-[10px] text-secondary-silver">
+                    <span className="font-mono-tabular text-[10px] text-[#716D65] dark:text-[#A8A298]">
                       Vertical Y: {settings.templateFields.signatures.yPct.toFixed(0)}%
                     </span>
                   </div>
@@ -1567,10 +1641,10 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
         {/* RIGHT COLUMN: LIVE ID CARD PREVIEW */}
         <div className="xl:col-span-7 xl:sticky xl:top-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="font-extrabold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+            <div className="font-extrabold uppercase tracking-wider text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-2">
               Live ID Card Preview
               {settings.mode === 'template' && templatePreviewUrl && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-950/70 border border-blue-700/60 text-[10px] font-bold text-blue-300">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDF3FC] dark:bg-[#0E1A2E] border border-[#2861CE]/30 text-[10px] font-bold text-[#2861CE] dark:text-[#6CA2FF]">
                   <Move className="w-3 h-3" />
                   Drag items onto your template
                 </span>
@@ -1583,11 +1657,11 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 disabled={safeIndex <= 0}
                 onClick={() => setSelectedIndex((p) => Math.max(0, p - 1))}
                 aria-label="Previous athlete"
-                className="p-1.5 rounded-lg bg-elevated-surface border border-graphite text-slate-300 hover:text-white disabled:opacity-30"
+                className="p-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] disabled:opacity-30"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <span className="font-mono-tabular text-slate-200 font-bold min-w-[54px] text-center">
+              <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-bold min-w-[54px] text-center">
                 {filteredAthletes.length > 0 ? `${safeIndex + 1} / ${filteredAthletes.length}` : '0 / 0'}
               </span>
               <button
@@ -1597,16 +1671,16 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   setSelectedIndex((p) => Math.min(filteredAthletes.length - 1, p + 1))
                 }
                 aria-label="Next athlete"
-                className="p-1.5 rounded-lg bg-elevated-surface border border-graphite text-slate-300 hover:text-white disabled:opacity-30"
+                className="p-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] disabled:opacity-30"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#0B0D12] border border-graphite p-5 md:p-8 flex flex-col items-center justify-center shadow-2xl">
+          <div className="rounded-[20px] bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] p-5 md:p-8 flex flex-col items-center justify-center shadow-[inset_0_1px_2px_rgba(39,37,31,0.03)]">
             {!currentAthlete ? (
-              <div className="py-20 text-center text-sm text-secondary-silver">
+              <div className="py-20 text-center text-sm text-[#716D65] dark:text-[#A8A298]">
                 Register or load sample athletes first to preview ID passes.
               </div>
             ) : settings.mode === 'template' ? (
@@ -1615,7 +1689,7 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                 onPointerMove={handleCanvasPointerMove}
                 onPointerUp={() => setDraggingTarget(null)}
                 onPointerLeave={() => setDraggingTarget(null)}
-                className={`relative w-full rounded-2xl overflow-hidden border border-slate-700 bg-slate-950 shadow-2xl select-none touch-none ${
+                className={`relative w-full rounded-2xl overflow-hidden border border-[#E8E2D8] dark:border-[#22201D] bg-[#FFFDF9] dark:bg-[#111111] shadow-[0_12px_32px_rgba(39,37,31,0.08)] select-none touch-none ${
                   isPortrait ? 'max-w-[380px] aspect-[90/128]' : 'max-w-[540px] aspect-[92/62]'
                 }`}
               >
@@ -1831,17 +1905,17 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
                   </>
                 ) : (
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                    <ImagePlus className="w-10 h-10 text-blue-400 mb-3" />
-                    <div className="text-sm font-bold text-white">
+                    <ImagePlus className="w-10 h-10 text-[#2861CE] mb-3" />
+                    <div className="text-sm font-bold text-[#27251F] dark:text-[#F5F2EB]">
                       Upload Your Custom ID Card Template
                     </div>
-                    <p className="text-xs text-secondary-silver max-w-xs mt-1">
+                    <p className="text-xs text-[#716D65] dark:text-[#A8A298] max-w-xs mt-1">
                       Attach a PNG, JPG, WebP, or SVG ID pass background and drag Photo Box, Check-In QR, Signature Blanks &amp; text onto it.
                     </p>
                     <button
                       type="button"
                       onClick={() => templateInputRef.current?.click()}
-                      className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold"
+                      className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#2861CE] hover:bg-[#2050AE] text-white text-xs font-extrabold transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
                       Choose Template Image
@@ -2105,6 +2179,8 @@ export function IdStudioView({ state, onNotify }: IdStudioViewProps) {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

@@ -43,11 +43,13 @@ import {
   downloadCertificatesPdf,
   loadCertificateSettings,
 } from '../utils/pdfPassesAndCerts';
+import { loadAppSettings } from '../utils/appSettings';
 import { getActiveMatNames } from '../utils/tatamiConfig';
 import {
   analyzeKataPoolStandings,
   computeBracketPodium,
   computeDojoMedalTally,
+  computeRepechagePools,
 } from '../utils/tournament';
 import {
   BoutSheetCard,
@@ -65,9 +67,10 @@ import { PodiumOverrideModal } from './PodiumOverrideModal';
 interface BracketsViewProps {
   brackets: Bracket[];
   athletes: Athlete[];
-  filter: 'all' | 'kata' | 'kumite';
+  filter: 'all' | 'kata' | 'kumite' | 'teams';
+  teamEventsEnabled?: boolean;
   securityStatus: SecurityStatus;
-  onFilterChange: (filter: 'all' | 'kata' | 'kumite') => void;
+  onFilterChange: (filter: 'all' | 'kata' | 'kumite' | 'teams') => void;
   onGenerateBrackets: () => Promise<void>;
   onClearBrackets: () => Promise<void>;
   onOpenBout: (boutId: string) => void;
@@ -103,6 +106,7 @@ export function BracketsView({
   brackets,
   athletes,
   filter,
+  teamEventsEnabled = true,
   securityStatus,
   onFilterChange,
   onGenerateBrackets,
@@ -438,9 +442,11 @@ export function BracketsView({
     });
   }
 
-  const filteredBrackets = brackets.filter(
-    (b) => filter === 'all' || b.discipline === filter,
-  );
+  const filteredBrackets = brackets.filter((b) => {
+    if (filter === 'all') return true;
+    if (filter === 'teams') return Boolean(b.isTeam || /\bteam\b/i.test(b.divisionName));
+    return b.discipline === filter;
+  });
 
   async function handleGenerate() {
     setGenerating(true);
@@ -575,10 +581,10 @@ export function BracketsView({
       {/* HEADER & ACTIONS */}
       <div className="flex flex-wrap items-start justify-between gap-4 no-print">
         <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
+          <h1 className="text-[26px] md:text-[30px] font-bold tracking-tight text-[#27251F] dark:text-[#F5F2EB]">
             Bracket &amp; Bout Generation
           </h1>
-          <p className="text-sm text-slate-400 mt-1">
+          <p className="text-[13px] md:text-[14px] text-[#716D65] dark:text-[#A8A298] mt-1">
             Single-elimination trees with Round 1 dojo separation, 3rd &amp; 4th place determination, connected Arena TV sync, and password-locked overrides.
           </p>
         </div>
@@ -592,22 +598,21 @@ export function BracketsView({
               e.preventDefault();
               openArenaSpectatorWindow();
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-200 bg-blue-950/50 hover:bg-blue-900/60 border border-blue-700/80 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F5F0E5] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
           >
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            <ExternalLink className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
             Spectator TV
           </a>
 
           <button
             type="button"
             onClick={onOpenSecuritySettings}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-              dualAuthReady
-                ? 'text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/50 border-emerald-800/70'
-                : 'text-amber-300 bg-amber-950/40 hover:bg-amber-900/50 border-amber-700/70'
-            }`}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F5F0E5] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
           >
-            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            {dualAuthReady && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0" aria-hidden="true" />
+            )}
+            <ShieldCheck className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
             {dualAuthReady ? 'Bout Lock: Active' : 'Set Bout Passwords'}
           </button>
 
@@ -618,42 +623,21 @@ export function BracketsView({
                 const firstKata = filteredBrackets.find((b) => b.discipline === 'kata');
                 if (firstKata) setKataPoolTarget({ bracketId: firstKata.id });
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 border border-amber-300 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white dark:text-[#0C0D10] bg-[#B9954D] dark:bg-[#D4AF37] hover:bg-[#A7833D] dark:hover:bg-[#E0BD4D] border border-[#B9954D] dark:border-[#D4AF37] rounded-[10px] shadow-sm transition-colors whitespace-nowrap shrink-0"
             >
-              <Medal className="w-4 h-4 text-slate-950" aria-hidden="true" />
+              <Medal className="w-4 h-4" aria-hidden="true" />
               Kata Pool Scorer (Main)
             </button>
           )}
-
-          {onOpenPodium && (
-            <button
-              type="button"
-              onClick={onOpenPodium}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-amber-200 bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/60 rounded-lg transition-all shadow-sm whitespace-nowrap shrink-0"
-            >
-              <Trophy className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-              Grand Podium
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={generating}
-            onClick={handleGenerate}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Zap className="w-3.5 h-3.5" aria-hidden="true" />
-            {generating ? 'Generating...' : 'Generate Brackets'}
-          </button>
 
           {brackets.length > 0 && (
             <>
               <button
                 type="button"
                 onClick={exportBoutCSV}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F1EDE4] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <Download className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
                 Export Bouts CSV
               </button>
               <button
@@ -662,25 +646,25 @@ export function BracketsView({
                   setPrintMode('brackets');
                   window.requestAnimationFrame(() => window.print());
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F1EDE4] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                <Printer className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
                 Print Brackets
               </button>
               <button
                 type="button"
                 onClick={() => setBoutSheetsOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#F1EDE4] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                <FileText className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
                 Bout Sheets (PDF)
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmClear(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-300 bg-red-950/50 hover:bg-red-900/60 border border-red-900/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#EF4444] bg-[#FFFFFF] dark:bg-[#1C1F26] hover:bg-[#EF4444]/10 border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <Trash2 className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
                 Clear
               </button>
             </>
@@ -690,22 +674,28 @@ export function BracketsView({
 
       {/* DISCIPLINE FILTER & LEADERBOARD TOGGLES */}
       <div className="flex items-center justify-between gap-4 flex-wrap no-print">
-        <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg">
-          {(
-            [
-              { id: 'all', label: 'All Divisions' },
-              { id: 'kata', label: 'Kata Only' },
-              { id: 'kumite', label: 'Kumite Only' },
-            ] as const
+        <div className="flex items-center gap-1 p-1 bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px]">
+          {(teamEventsEnabled
+            ? ([
+                { id: 'all', label: 'All Divisions' },
+                { id: 'kata', label: 'Kata Only' },
+                { id: 'kumite', label: 'Kumite Only' },
+                { id: 'teams', label: 'Teams' },
+              ] as const)
+            : ([
+                { id: 'all', label: 'All Divisions' },
+                { id: 'kata', label: 'Kata Only' },
+                { id: 'kumite', label: 'Kumite Only' },
+              ] as const)
           ).map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => onFilterChange(item.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap shrink-0 ${
                 filter === item.id
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] shadow-[0_1px_2px_rgba(39,37,31,0.06)]'
+                  : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
               }`}
             >
               {item.label}
@@ -718,10 +708,10 @@ export function BracketsView({
             <button
               type="button"
               onClick={() => setShowMedalTally((v) => !v)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-[10px] border transition-colors whitespace-nowrap shrink-0 ${
                 showMedalTally
-                  ? 'bg-amber-500 border-amber-400 text-slate-950'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                  ? 'bg-[#B9954D] border-[#B9954D] text-white'
+                  : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13]'
               }`}
             >
               <Medal className="w-3.5 h-3.5" aria-hidden="true" />
@@ -733,10 +723,10 @@ export function BracketsView({
             <button
               type="button"
               onClick={() => setShowTop4Kata((v) => !v)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-[10px] border transition-colors whitespace-nowrap shrink-0 ${
                 showTop4Kata
-                  ? 'bg-violet-600 border-violet-500 text-white'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                  ? 'bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] border-[#27251F] dark:border-[#B9954D] text-white'
+                  : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13]'
               }`}
             >
               <ListOrdered className="w-3.5 h-3.5" aria-hidden="true" />
@@ -748,13 +738,13 @@ export function BracketsView({
 
       {/* DOJO MEDAL TALLY PANEL */}
       {showMedalTally && filteredBrackets.length > 0 && (
-        <section className="rounded-xl bg-[#111827] border border-amber-500/40 p-5 no-print">
-          <div className="flex items-center justify-between gap-4 pb-3 border-b border-slate-800">
+        <section className="rounded-[16px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#B9954D]/45 p-5 shadow-[0_1px_3px_rgba(39,37,31,0.04)] no-print">
+          <div className="flex items-center justify-between gap-4 pb-3 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
             <div>
-              <h2 className="text-sm font-bold text-amber-300">
+              <h2 className="text-[15px] font-bold text-[#8A692B] dark:text-[#DFBE76]">
                 Dojo Medal Standings (Gold · Silver · Dual Bronze)
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
                 Aggregated across {filteredBrackets.length} active divisions, including both 3rd-place semifinalists.
               </p>
             </div>
@@ -764,32 +754,32 @@ export function BracketsView({
             <div className="overflow-x-auto mt-3">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="text-left text-slate-400 border-b border-slate-800">
-                    <th className="py-2 pr-3 w-10">#</th>
+                  <tr className="text-left text-[#27251F] dark:text-[#F5F2EB] bg-[#F7F4ED] dark:bg-[#14161B] border-b border-[#E8E2D8] dark:border-[#262A33] font-semibold">
+                    <th className="py-2 px-2.5 w-10 rounded-l-[8px]">#</th>
                     <th className="py-2 pr-3">Dojo / Club</th>
-                    <th className="py-2 pr-3 text-right text-amber-300">Gold</th>
-                    <th className="py-2 pr-3 text-right text-slate-200">Silver</th>
-                    <th className="py-2 pr-3 text-right text-orange-300">Bronze</th>
-                    <th className="py-2 text-right">Total</th>
+                    <th className="py-2 pr-3 text-right text-[#A7833D] dark:text-[#D4AF37]">Gold</th>
+                    <th className="py-2 pr-3 text-right text-[#716D65] dark:text-[#C5BFB4]">Silver</th>
+                    <th className="py-2 pr-3 text-right text-[#C28A35] dark:text-[#E5AC4E]">Bronze</th>
+                    <th className="py-2 px-2.5 text-right rounded-r-[8px]">Total</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-[#EEE9E0] dark:divide-[#1B1A17]">
                   {medalTally.map((row, idx) => (
-                    <tr key={row.dojo}>
-                      <td className="py-2 pr-3 font-mono-tabular text-slate-500">{idx + 1}</td>
-                      <td className="py-2 pr-3 font-semibold text-white whitespace-nowrap">
+                    <tr key={row.dojo} className="hover:bg-[#F7F4ED]/70 dark:hover:bg-[#161512]">
+                      <td className="py-2 px-2.5 font-mono-tabular text-[#A09A90] dark:text-[#787268]">{idx + 1}</td>
+                      <td className="py-2 pr-3 font-semibold text-[#27251F] dark:text-[#F5F2EB] whitespace-nowrap">
                         {row.dojo}
                       </td>
-                      <td className="py-2 pr-3 text-right font-mono-tabular font-bold text-amber-300">
+                      <td className="py-2 pr-3 text-right font-mono-tabular font-bold text-[#A7833D] dark:text-[#D4AF63]">
                         {row.gold}
                       </td>
-                      <td className="py-2 pr-3 text-right font-mono-tabular font-bold text-slate-200">
+                      <td className="py-2 pr-3 text-right font-mono-tabular font-bold text-[#716D65] dark:text-[#A8A298]">
                         {row.silver}
                       </td>
-                      <td className="py-2 pr-3 text-right font-mono-tabular font-bold text-orange-300">
+                      <td className="py-2 pr-3 text-right font-mono-tabular font-bold text-[#C28A35] dark:text-[#E5AC4E]">
                         {row.bronze}
                       </td>
-                      <td className="py-2 text-right font-mono-tabular font-extrabold text-white">
+                      <td className="py-2 px-2.5 text-right font-mono-tabular font-bold text-[#27251F] dark:text-[#F5F2EB]">
                         {row.total}
                       </td>
                     </tr>
@@ -798,7 +788,7 @@ export function BracketsView({
               </table>
             </div>
           ) : (
-            <p className="text-xs text-slate-400 pt-3">
+            <p className="text-xs text-[#716D65] dark:text-[#A8A298] pt-3">
               Complete Semifinal or Final bouts to populate the Dojo medal standings.
             </p>
           )}
@@ -828,16 +818,16 @@ export function BracketsView({
               color: string;
             }> = useThirdFourthCards
               ? [
-                  { label: '1st · Gold', placeKey: 'gold', comp: podium.gold, color: 'text-amber-300 border-amber-500/40 bg-amber-950/20' },
-                  { label: '2nd · Silver', placeKey: 'silver', comp: podium.silver, color: 'text-slate-200 border-slate-600/60 bg-slate-900/50' },
-                  { label: '3rd · Bronze', placeKey: 'bronze', comp: podium.bronze1, color: 'text-orange-300 border-orange-500/40 bg-orange-950/20' },
-                  { label: '4th Place', placeKey: 'fourth', comp: podium.fourth ?? null, color: 'text-slate-300 border-slate-700 bg-slate-900/40' },
+                  { label: '1st · Gold', placeKey: 'gold', comp: podium.gold, color: 'text-[#8A692B] dark:text-[#DFBE76] border-[#B9954D]/45 bg-[#F5F0E5] dark:bg-[#1C1810]' },
+                  { label: '2nd · Silver', placeKey: 'silver', comp: podium.silver, color: 'text-[#5A564E] dark:text-[#C5BFB4] border-[#D8D0C2] dark:border-[#302D28] bg-[#F1EDE4] dark:bg-[#0A0A0A]' },
+                  { label: '3rd · Bronze', placeKey: 'bronze', comp: podium.bronze1, color: 'text-[#9C6C22] dark:text-[#EAB354] border-[#C28A35]/40 bg-[#FFFDF9] dark:bg-[#111111]' },
+                  { label: '4th Place', placeKey: 'fourth', comp: podium.fourth ?? null, color: 'text-[#716D65] dark:text-[#A8A298] border-[#E8E2D8] dark:border-[#22201D] bg-[#FFFFFF] dark:bg-[#161616]' },
                 ]
               : [
-                  { label: '1st · Gold', placeKey: 'gold', comp: podium.gold, color: 'text-amber-300 border-amber-500/40 bg-amber-950/20' },
-                  { label: '2nd · Silver', placeKey: 'silver', comp: podium.silver, color: 'text-slate-200 border-slate-600/60 bg-slate-900/50' },
-                  { label: '3rd · Bronze #1', placeKey: 'bronze', comp: podium.bronze1, color: 'text-orange-300 border-orange-500/40 bg-orange-950/20' },
-                  { label: '3rd · Bronze #2', placeKey: 'bronze', comp: podium.bronze2, color: 'text-orange-300 border-orange-500/40 bg-orange-950/20' },
+                  { label: '1st · Gold', placeKey: 'gold', comp: podium.gold, color: 'text-[#8A692B] dark:text-[#DFBE76] border-[#B9954D]/45 bg-[#F5F0E5] dark:bg-[#1C1810]' },
+                  { label: '2nd · Silver', placeKey: 'silver', comp: podium.silver, color: 'text-[#5A564E] dark:text-[#C5BFB4] border-[#D8D0C2] dark:border-[#302D28] bg-[#F1EDE4] dark:bg-[#0A0A0A]' },
+                  { label: '3rd · Bronze #1', placeKey: 'bronze', comp: podium.bronze1, color: 'text-[#9C6C22] dark:text-[#EAB354] border-[#C28A35]/40 bg-[#FFFDF9] dark:bg-[#111111]' },
+                  { label: '3rd · Bronze #2', placeKey: 'bronze', comp: podium.bronze2, color: 'text-[#9C6C22] dark:text-[#EAB354] border-[#C28A35]/40 bg-[#FFFDF9] dark:bg-[#111111]' },
                 ];
 
             // Gather Kata Pool Roster + Ranked Standings when isKataPoolMode
@@ -869,20 +859,26 @@ export function BracketsView({
             return (
               <section
                 key={br.id}
-                className="rounded-xl bg-[#111827] border border-slate-800 p-6 print-card"
+                className="rounded-[20px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-6 shadow-[0_1px_4px_rgba(39,37,31,0.04)] print-card"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-800">
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h2
-                        className={`text-lg font-extrabold print-text-dark ${
-                          isKata ? 'text-amber-300' : 'text-red-300'
+                        className={`text-[18px] md:text-[20px] font-bold print-text-dark ${
+                          isKata ? 'text-[#27251F] dark:text-[#F5F2EB]' : 'text-[#27251F] dark:text-[#F5F2EB]'
                         }`}
                       >
                         {br.divisionName}
                       </h2>
+                      {(br.isTeam || /\bteam\b/i.test(br.divisionName)) && (
+                        <span className="px-2 py-0.5 rounded-[6px] bg-[#D4AF37]/15 border border-[#D4AF37]/45 text-[#8A692B] dark:text-[#D4AF37] text-[10px] font-extrabold uppercase font-mono-tabular">
+                          {isKata ? 'TEAM KATA' : 'TEAM KUMITE'}
+                          {br.teamSize ? ` · ${br.teamSize}P` : ''}
+                        </span>
+                      )}
                       {isKata && (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-extrabold uppercase font-mono-tabular">
+                        <span className="px-2 py-0.5 rounded-[6px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#D8D0C2] dark:border-[#302D28] text-[#8A692B] dark:text-[#DFBE76] text-[10px] font-bold uppercase font-mono-tabular">
                           {kataMode === 'pool'
                             ? 'Category Pool (Main)'
                             : kataMode === 'flags'
@@ -891,19 +887,19 @@ export function BracketsView({
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-slate-400 print-text-muted mt-0.5 font-mono-tabular">
+                    <div className="text-[12px] text-[#716D65] dark:text-[#A8A298] print-text-muted mt-0.5 font-mono-tabular">
                       {isKata
                         ? isKataPoolMode
-                          ? `Kata Pool · ${rankedPoolEntries.length} / ${poolRoster.length || br.athleteCount} competitors scored`
-                          : `Kata 1v1 · ${br.athleteCount} athletes · ${br.boutCount} bouts`
-                        : `Kumite · ${br.athleteCount} athletes · ${br.boutCount} bouts`}
+                          ? `${br.isTeam ? 'Team Kata Pool' : 'Kata Pool'} · ${rankedPoolEntries.length} / ${poolRoster.length || br.athleteCount} ${br.isTeam ? 'teams' : 'competitors'} scored`
+                          : `${br.isTeam ? 'Team Kata 1v1' : 'Kata 1v1'} · ${br.athleteCount} ${br.isTeam ? 'teams' : 'athletes'} · ${br.boutCount} bouts`
+                        : `${br.isTeam ? 'Team Kumite' : 'Kumite'} · ${br.athleteCount} ${br.isTeam ? 'teams' : 'athletes'} · ${br.boutCount} bouts`}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2.5 flex-wrap">
                     {br.champion && (
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-amber-400 print-text-dark mr-1">
-                        <Trophy className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-[#8A692B] dark:text-[#DFBE76] print-text-dark mr-1">
+                        <Trophy className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E] shrink-0" aria-hidden="true" />
                         <span>
                           {isKataPoolMode ? 'Leader' : 'Champion'}: {br.champion.name} (
                           {br.champion.dojo})
@@ -911,57 +907,11 @@ export function BracketsView({
                       </div>
                     )}
 
-                    {/* 3-OPTION KATA SYSTEM SWITCHER */}
-                    {isKata && (
-                      <div
-                        className="no-print inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-700"
-                        role="group"
-                        aria-label={`Kata mode for ${br.divisionName}`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void onSetBracketKataMode(br.id, 'pool')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors ${
-                            kataMode === 'pool'
-                              ? 'bg-amber-400 text-slate-950'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <Medal className="w-3 h-3" />
-                          Category Pool (Top 4)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onSetBracketKataMode(br.id, 'points')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors ${
-                            kataMode === 'points'
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <GitBranch className="w-3 h-3" />
-                          1v1 Points
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onSetBracketKataMode(br.id, 'flags')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors ${
-                            kataMode === 'flags'
-                              ? 'bg-red-600 text-white'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <Flag className="w-3 h-3" />
-                          1v1 Flags
-                        </button>
-                      </div>
-                    )}
-
                     {isKataPoolMode && (
                       <button
                         type="button"
                         onClick={() => setKataPoolTarget({ bracketId: br.id })}
-                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap"
+                        className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors whitespace-nowrap"
                       >
                         <Play className="w-3.5 h-3.5" />
                         Score Competitors (Big Screen)
@@ -969,7 +919,7 @@ export function BracketsView({
                     )}
 
                     {br.tatami && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-950/60 border border-blue-700/60 text-blue-200 text-[10px] font-extrabold uppercase font-mono-tabular">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[#4776AD]/10 border border-[#4776AD]/30 text-[#4776AD] dark:text-[#75ACE8] text-[10px] font-bold uppercase font-mono-tabular">
                         <MapPin className="w-3 h-3" />
                         {br.tatami}
                       </span>
@@ -984,7 +934,7 @@ export function BracketsView({
                           onChange={(e) =>
                             void onSetBracketTatami(br.id, e.target.value || null)
                           }
-                          className="no-print px-2 py-1 text-[11px] font-semibold bg-slate-900 border border-slate-700 rounded-md text-slate-200 focus:outline-none focus:border-blue-500"
+                          className="no-print px-2.5 py-1 text-[11px] font-semibold bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                         >
                           <option value="">No Mat</option>
                           {activeMats.map((m) => (
@@ -1003,10 +953,10 @@ export function BracketsView({
                       <button
                         type="button"
                         onClick={() => handleToggleConnectMode(br.id)}
-                        className={`no-print inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold border rounded-md transition-colors whitespace-nowrap ${
+                        className={`no-print inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold border rounded-[8px] transition-colors whitespace-nowrap ${
                           connectBracketId === br.id
-                            ? 'text-slate-950 bg-amber-400 hover:bg-amber-300 border-amber-300 font-bold'
-                            : 'text-blue-200 bg-blue-950/50 hover:bg-blue-900/60 border-blue-800/70'
+                            ? 'text-white bg-[#B9954D] hover:bg-[#A7833D] border-[#B9954D]'
+                            : 'text-[#2861CE] dark:text-[#6CA2FF] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] border-[#D8D0C2] dark:border-[#302D28]'
                         }`}
                       >
                         <Link2 className="w-3 h-3" aria-hidden="true" />
@@ -1015,9 +965,9 @@ export function BracketsView({
                           : 'Connect Players'}
                         {connectBracketId !== br.id &&
                           (isSessionLockUnlocked ? (
-                            <Unlock className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                            <Unlock className="w-3 h-3 text-[#32835C] dark:text-[#4BC489]" aria-hidden="true" />
                           ) : (
-                            <Lock className="w-3 h-3 text-amber-400" aria-hidden="true" />
+                            <Lock className="w-3 h-3 text-[#C28A35] dark:text-[#E5AC4E]" aria-hidden="true" />
                           ))}
                       </button>
                     )}
@@ -1025,9 +975,9 @@ export function BracketsView({
                     <button
                       type="button"
                       onClick={() => setPodiumEditBracket(br)}
-                      className="no-print inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-md transition-colors whitespace-nowrap"
+                      className="no-print inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] transition-colors whitespace-nowrap"
                     >
-                      <Lock className="w-3 h-3 text-amber-400" aria-hidden="true" />
+                      <Lock className="w-3 h-3 text-[#B9954D] dark:text-[#D9B76E]" aria-hidden="true" />
                       Podium &amp; 3rd/4th
                     </button>
                   </div>
@@ -1039,14 +989,14 @@ export function BracketsView({
                     {podiumCards.map((slot) => (
                       <div
                         key={slot.label}
-                        className={`rounded-lg border px-3 py-2.5 print-card flex items-start justify-between gap-2 ${slot.color}`}
+                        className={`rounded-[12px] border px-3 py-2.5 print-card flex items-start justify-between gap-2 ${slot.color}`}
                       >
                         <div className="min-w-0">
                           <div className="text-[11px] font-bold print-text-dark">{slot.label}</div>
-                          <div className="text-xs font-extrabold text-white print-text-dark truncate mt-0.5">
+                          <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] print-text-dark truncate mt-0.5">
                             {slot.comp ? slot.comp.name : 'Pending'}
                           </div>
-                          <div className="text-[11px] text-slate-400 print-text-muted truncate">
+                          <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] print-text-muted truncate">
                             {slot.comp ? slot.comp.dojo : '—'}
                           </div>
                         </div>
@@ -1071,7 +1021,7 @@ export function BracketsView({
                               );
                             }}
                             title={`Download Certificate PDF for ${slot.comp.name}`}
-                            className="no-print p-1 rounded bg-slate-950/60 hover:bg-amber-400 hover:text-slate-950 text-amber-300 transition-colors shrink-0"
+                            className="no-print p-1 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#B9954D] hover:text-white text-[#B9954D] dark:text-[#D9B76E] border border-[#E8E2D8] dark:border-[#22201D] transition-colors shrink-0"
                           >
                             <Award className="w-3.5 h-3.5" />
                           </button>
@@ -1084,29 +1034,29 @@ export function BracketsView({
                 {/* MAIN KATA SYSTEM: CATEGORY POOL LEADERBOARD & COMPETITOR QUEUE */}
                 {isKataPoolMode && (
                   <div className="mt-5 space-y-4">
-                    <div className="rounded-xl bg-slate-950/75 border border-slate-800 overflow-hidden">
-                      <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div className="rounded-[14px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] overflow-hidden">
+                      <div className="px-4 py-3 bg-[#F7F4ED] dark:bg-[#000000] border-b border-[#E8E2D8] dark:border-[#22201D] flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                            <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A692B] dark:text-[#DFBE76]">
                               Category Pool Leaderboard &amp; Roster
                             </h3>
                             {poolAnalysis.hasUnresolvedTies && (
-                              <span className="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-400/60 text-orange-300 text-[10px] font-extrabold uppercase">
+                              <span className="px-2 py-0.5 rounded-[6px] bg-[#C28A35]/15 border border-[#C28A35]/40 text-[#9C6C22] dark:text-[#EAB354] text-[10px] font-bold uppercase">
                                 Tie-Break · Round 2 Needed
                               </span>
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-400 mt-0.5">
+                          <p className="text-[11px] text-[#716D65] dark:text-[#A8A298] mt-0.5">
                             Click any competitor to open the Big-Screen Scorer on that athlete. Top 4 update automatically with WKF tie-breakers.
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={() => setKataPoolTarget({ bracketId: br.id })}
-                          className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-300 bg-amber-950/50 hover:bg-amber-900/60 border border-amber-700/60 rounded-lg transition-colors"
+                          className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#8A692B] dark:text-[#DFBE76] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
                         >
-                          <Medal className="w-3.5 h-3.5" />
+                          <Medal className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" />
                           {pendingPoolRoster.length > 0
                             ? `Score Next Pending (${pendingPoolRoster[0].name})`
                             : 'Open Pool Scorer'}
@@ -1116,66 +1066,66 @@ export function BracketsView({
                       <div className="overflow-x-auto">
                         <table className="w-full text-xs">
                           <thead>
-                            <tr className="text-left text-slate-400 border-b border-slate-800/80 bg-slate-900/50">
-                              <th className="py-2 px-4 w-16">Rank</th>
-                              <th className="py-2 px-3">Competitor</th>
-                              <th className="py-2 px-3">Dojo</th>
-                              <th className="py-2 px-3">J1 – J5 Scores</th>
-                              <th className="py-2 px-3 text-right">Trimmed Total</th>
-                              <th className="py-2 px-4 text-right no-print">Action</th>
+                            <tr className="text-left text-[#27251F] dark:text-[#F5F2EB] font-semibold border-b border-[#E8E2D8] dark:border-[#262A33] bg-[#F7F4ED] dark:bg-[#14161B]">
+                              <th className="py-2.5 px-4 w-16">Rank</th>
+                              <th className="py-2.5 px-3">Competitor</th>
+                              <th className="py-2.5 px-3">Dojo</th>
+                              <th className="py-2.5 px-3">J1 – J5 Scores</th>
+                              <th className="py-2.5 px-3 text-right text-[#8A692B] dark:text-[#D4AF37]">Trimmed Total</th>
+                              <th className="py-2.5 px-4 text-right no-print">Action</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-800/60">
+                          <tbody className="divide-y divide-[#EEE9E0] dark:divide-[#1B1A17]">
                             {rankedPoolEntries.map((entry, idx) => {
                               const info = poolAnalysis.byAthleteId[entry.athleteId];
                               const rankNum = info?.rank ?? idx + 1;
                               const rankBadgeCls =
                                 rankNum === 1
-                                  ? 'bg-amber-400 text-slate-950'
+                                  ? 'bg-[#B9954D] text-white'
                                   : rankNum === 2
-                                    ? 'bg-slate-300 text-slate-950'
+                                    ? 'bg-[#716D65] text-white'
                                     : rankNum === 3
-                                      ? 'bg-orange-400 text-slate-950'
+                                      ? 'bg-[#C28A35] text-white'
                                       : rankNum === 4
-                                        ? 'bg-slate-700 text-white'
-                                        : 'bg-slate-800 text-slate-300';
+                                        ? 'bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] text-white'
+                                        : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298] border border-[#D8D0C2] dark:border-[#302D28]';
                               return (
                                 <tr
                                   key={entry.athleteId}
-                                  className={
+                                  className={`h-12 ${
                                     info?.isUnresolvedTie
-                                      ? 'bg-orange-950/15'
+                                      ? 'bg-[#C28A35]/10 dark:bg-[#2A2012]'
                                       : rankNum <= 4
-                                        ? 'bg-amber-950/10'
-                                        : ''
-                                  }
+                                        ? 'bg-[#F5F0E5]/55 dark:bg-[#1B1810]/70'
+                                        : 'hover:bg-[#F7F4ED]/60 dark:hover:bg-[#1C1F26]'
+                                  }`}
                                 >
                                   <td className="py-2.5 px-4">
                                     <span
-                                      className={`inline-flex items-center justify-center w-6 h-6 rounded-md text-[11px] font-extrabold font-mono-tabular ${rankBadgeCls}`}
+                                      className={`inline-flex items-center justify-center w-6 h-6 rounded-[6px] text-[11px] font-bold font-mono-tabular ${rankBadgeCls}`}
                                     >
                                       #{rankNum}
                                     </span>
                                   </td>
-                                  <td className="py-2.5 px-3 font-bold text-white whitespace-nowrap">
+                                  <td className="py-2.5 px-3 font-bold text-[#27251F] dark:text-[#F5F2EB] whitespace-nowrap">
                                     <div className="flex items-center gap-2">
                                       <span>{entry.name}</span>
                                       {info?.isUnresolvedTie && (
-                                        <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-400/60 text-orange-300 text-[9px] font-extrabold uppercase">
+                                        <span className="px-1.5 py-0.5 rounded-[6px] bg-[#C28A35]/15 border border-[#C28A35]/40 text-[#9C6C22] dark:text-[#EAB354] text-[9px] font-bold uppercase">
                                           TIED · R2 Needed
                                         </span>
                                       )}
                                       {!info?.isUnresolvedTie && info?.tieBreakReason && (
-                                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
+                                        <span className="px-1.5 py-0.5 rounded-[6px] bg-[#32835C]/12 border border-[#32835C]/35 text-[#32835C] dark:text-[#4BC489] text-[9px] font-bold">
                                           TB: {info.tieBreakReason}
                                         </span>
                                       )}
                                     </div>
                                   </td>
-                                  <td className="py-2.5 px-3 text-slate-400 whitespace-nowrap">
+                                  <td className="py-2.5 px-3 text-[#716D65] dark:text-[#A8A298] whitespace-nowrap">
                                     {entry.dojo || '—'}
                                   </td>
-                                  <td className="py-2.5 px-3 text-slate-300 font-mono-tabular whitespace-nowrap">
+                                  <td className="py-2.5 px-3 text-[#716D65] dark:text-[#A8A298] font-mono-tabular whitespace-nowrap">
                                     <div>
                                       {entry.judgeScores
                                         .map((v) =>
@@ -1186,7 +1136,7 @@ export function BracketsView({
                                         .join(' / ')}
                                     </div>
                                     {info?.hasRound2 && entry.round2JudgeScores && (
-                                      <div className="text-[10px] text-amber-300 mt-0.5">
+                                      <div className="text-[10px] text-[#8A692B] dark:text-[#DFBE76] mt-0.5">
                                         R2:{' '}
                                         {entry.round2JudgeScores
                                           .map((v) =>
@@ -1198,10 +1148,10 @@ export function BracketsView({
                                       </div>
                                     )}
                                   </td>
-                                  <td className="py-2.5 px-3 text-right font-extrabold font-mono-tabular text-amber-300 whitespace-nowrap">
+                                  <td className="py-2.5 px-3 text-right font-bold font-mono-tabular text-[#8A692B] dark:text-[#DFBE76] whitespace-nowrap">
                                     <div>{entry.totalScore.toFixed(1)}</div>
                                     {info?.hasRound2 && typeof entry.round2TotalScore === 'number' && (
-                                      <div className="text-[10px] text-amber-200">
+                                      <div className="text-[10px] text-[#B9954D] dark:text-[#D9B76E]">
                                         R2: {entry.round2TotalScore.toFixed(1)}
                                       </div>
                                     )}
@@ -1213,7 +1163,7 @@ export function BracketsView({
                                         announcePlayerName(entry.name, entry.dojo, br.tatami)
                                       }
                                       title={`Call out ${entry.name} (Indian Voice)`}
-                                      className="p-1 text-amber-300 hover:text-amber-200 mr-1.5 align-middle"
+                                      className="p-1 text-[#B9954D] dark:text-[#D9B76E] hover:text-[#A7833D] mr-1.5 align-middle"
                                     >
                                       <Volume2 className="w-3.5 h-3.5" />
                                     </button>
@@ -1225,7 +1175,7 @@ export function BracketsView({
                                           athleteId: entry.athleteId,
                                         })
                                       }
-                                      className="px-2.5 py-1 text-[11px] font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded transition-colors"
+                                      className="px-2.5 py-1 text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] transition-colors"
                                     >
                                       Edit Score
                                     </button>
@@ -1235,22 +1185,22 @@ export function BracketsView({
                             })}
 
                             {pendingPoolRoster.map((comp) => (
-                              <tr key={comp.id} className="opacity-85 hover:opacity-100">
+                              <tr key={comp.id} className="h-12 hover:bg-[#F7F4ED]/60 dark:hover:bg-[#1C1F26]">
                                 <td className="py-2.5 px-4">
-                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-semibold">
+                                  <span className="px-2 py-0.5 rounded-[6px] bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298] text-[10px] font-semibold">
                                     Wait
                                   </span>
                                 </td>
-                                <td className="py-2.5 px-3 font-semibold text-slate-200 whitespace-nowrap">
+                                <td className="py-2.5 px-3 font-semibold text-[#27251F] dark:text-[#F5F2EB] whitespace-nowrap">
                                   {comp.name}
                                 </td>
-                                <td className="py-2.5 px-3 text-slate-400 whitespace-nowrap">
+                                <td className="py-2.5 px-3 text-[#716D65] dark:text-[#A8A298] whitespace-nowrap">
                                   {comp.dojo || '—'}
                                 </td>
-                                <td className="py-2.5 px-3 text-slate-500 font-mono-tabular">
+                                <td className="py-2.5 px-3 text-[#A09A90] dark:text-[#787268] font-mono-tabular">
                                   Pending judge scores
                                 </td>
-                                <td className="py-2.5 px-3 text-right font-mono-tabular text-slate-500">
+                                <td className="py-2.5 px-3 text-right font-mono-tabular text-[#A09A90] dark:text-[#787268]">
                                   —
                                 </td>
                                 <td className="py-2.5 px-4 text-right no-print whitespace-nowrap">
@@ -1260,7 +1210,7 @@ export function BracketsView({
                                       announcePlayerName(comp.name, comp.dojo, br.tatami)
                                     }
                                     title={`Call out ${comp.name} (Indian Voice)`}
-                                    className="p-1 text-amber-300 hover:text-amber-200 mr-1.5 align-middle"
+                                    className="p-1 text-[#B9954D] dark:text-[#D9B76E] hover:text-[#A7833D] mr-1.5 align-middle"
                                   >
                                     <Volume2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1272,7 +1222,7 @@ export function BracketsView({
                                         athleteId: comp.id,
                                       })
                                     }
-                                    className="px-2.5 py-1 text-[11px] font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded transition-colors"
+                                    className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[8px] transition-colors"
                                   >
                                     Score Player
                                   </button>
@@ -1284,7 +1234,7 @@ export function BracketsView({
                       </div>
                     </div>
 
-                    <div className="no-print flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900/50 border border-slate-800/80 text-[11px] text-slate-400">
+                    <div className="no-print flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] text-[11px] text-[#716D65] dark:text-[#A8A298]">
                       <span>
                         1v1 elimination flowchart bouts ({br.boutCount} bouts) are sidelined while Category Pool (Top 4) is active.
                       </span>
@@ -1292,7 +1242,7 @@ export function BracketsView({
                         <button
                           type="button"
                           onClick={() => void onSetBracketKataMode(br.id, 'points')}
-                          className="text-blue-300 hover:text-blue-200 font-semibold underline underline-offset-2"
+                          className="text-[#2861CE] dark:text-[#6CA2FF] hover:text-[#1D4ED8] dark:hover:text-[#93B8FF] font-semibold underline underline-offset-2"
                         >
                           Switch to 1v1 Flowchart (Points)
                         </button>
@@ -1300,7 +1250,7 @@ export function BracketsView({
                         <button
                           type="button"
                           onClick={() => void onSetBracketKataMode(br.id, 'flags')}
-                          className="text-red-300 hover:text-red-200 font-semibold underline underline-offset-2"
+                          className="text-[#C83E35] dark:text-[#F26B61] hover:text-[#A9322A] font-semibold underline underline-offset-2"
                         >
                           Switch to 1v1 Flowchart (Flags)
                         </button>
@@ -1310,12 +1260,12 @@ export function BracketsView({
                 )}
 
                 {isKata && !isKataPoolMode && showTop4Kata && (
-                  <div className="mt-4 rounded-xl bg-slate-950/70 border border-violet-800/60 p-4">
-                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
-                      <h3 className="text-xs font-bold text-violet-300">
+                  <div className="mt-4 rounded-[14px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] p-4">
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
+                      <h3 className="text-xs font-bold text-[#8A692B] dark:text-[#DFBE76]">
                         Top 4 Kata Leaderboard
                       </h3>
-                      <span className="text-[11px] text-slate-400 font-mono-tabular">
+                      <span className="text-[11px] text-[#716D65] dark:text-[#A8A298] font-mono-tabular">
                         Ranked by highest trimmed 5-judge score
                       </span>
                     </div>
@@ -1324,52 +1274,52 @@ export function BracketsView({
                       const top4 = getTop4KataScores(br);
                       if (top4.length === 0) {
                         return (
-                          <p className="text-xs text-slate-400 pt-3">
+                          <p className="text-xs text-[#716D65] dark:text-[#A8A298] pt-3">
                             No Kata scores recorded yet in this division.
                           </p>
                         );
                       }
                       const rankLabels = ['1st', '2nd', '3rd', '4th'];
                       const rankColors = [
-                        'text-amber-300',
-                        'text-slate-200',
-                        'text-orange-300',
-                        'text-slate-400',
+                        'text-[#A7833D] dark:text-[#D4AF63]',
+                        'text-[#5A564E] dark:text-[#C5BFB4]',
+                        'text-[#C28A35] dark:text-[#E5AC4E]',
+                        'text-[#716D65] dark:text-[#A8A298]',
                       ];
                       return (
                         <div className="overflow-x-auto mt-2">
                           <table className="w-full text-xs">
                             <thead>
-                              <tr className="text-left text-slate-500 border-b border-slate-800/70">
-                                <th className="py-1.5 pr-3">Place</th>
-                                <th className="py-1.5 pr-3">Athlete</th>
-                                <th className="py-1.5 pr-3">Dojo</th>
-                                <th className="py-1.5 pr-3">Round · Bout</th>
-                                <th className="py-1.5 pr-3">J1–J5</th>
-                                <th className="py-1.5 text-right">Total</th>
+                              <tr className="text-left text-[#27251F] dark:text-[#F5F2EB] font-semibold bg-[#F7F4ED] dark:bg-[#14161B] border-b border-[#E8E2D8] dark:border-[#262A33]">
+                                <th className="py-2 px-2.5">Place</th>
+                                <th className="py-2 pr-3">Athlete</th>
+                                <th className="py-2 pr-3">Dojo</th>
+                                <th className="py-2 pr-3">Round · Bout</th>
+                                <th className="py-2 pr-3">J1–J5</th>
+                                <th className="py-2 px-2.5 text-right text-[#8A692B] dark:text-[#D4AF37]">Total</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800/50">
+                            <tbody className="divide-y divide-[#EEE9E0] dark:divide-[#1B1A17]">
                               {top4.map((entry, idx) => (
                                 <tr key={entry.athleteId}>
-                                  <td className={`py-2 pr-3 font-extrabold font-mono-tabular ${rankColors[idx]}`}>
+                                  <td className={`py-2 pr-3 font-bold font-mono-tabular ${rankColors[idx]}`}>
                                     {rankLabels[idx]}
                                   </td>
-                                  <td className="py-2 pr-3 font-semibold text-white whitespace-nowrap">
+                                  <td className="py-2 pr-3 font-semibold text-[#27251F] dark:text-[#F5F2EB] whitespace-nowrap">
                                     {entry.name}
                                   </td>
-                                  <td className="py-2 pr-3 text-slate-400 whitespace-nowrap">
+                                  <td className="py-2 pr-3 text-[#716D65] dark:text-[#A8A298] whitespace-nowrap">
                                     {entry.dojo}
                                   </td>
-                                  <td className="py-2 pr-3 text-slate-400 font-mono-tabular whitespace-nowrap">
+                                  <td className="py-2 pr-3 text-[#716D65] dark:text-[#A8A298] font-mono-tabular whitespace-nowrap">
                                     {entry.roundLabel} · Bout {entry.boutNumber}
                                   </td>
-                                  <td className="py-2 pr-3 text-slate-300 font-mono-tabular whitespace-nowrap">
+                                  <td className="py-2 pr-3 text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular whitespace-nowrap">
                                     {entry.judgeScores
                                       .map((v) => (v !== null && v !== undefined ? v.toFixed(1) : '—'))
                                       .join(' / ')}
                                   </td>
-                                  <td className="py-2 text-right font-extrabold font-mono-tabular text-amber-300 whitespace-nowrap">
+                                  <td className="py-2 text-right font-bold font-mono-tabular text-[#8A692B] dark:text-[#DFBE76] whitespace-nowrap">
                                     {entry.totalScore.toFixed(1)}
                                   </td>
                                 </tr>
@@ -1400,12 +1350,24 @@ export function BracketsView({
                         ? a.kataDivision === br.divisionName
                         : a.kumiteDivision === br.divisionName,
                     )
-                    .map((a) => ({ id: a.id, name: a.name, dojo: a.dojo }));
+                    .map((a) => ({
+                      id: a.id,
+                      name: a.name,
+                      dojo: a.dojo,
+                      isTeam: a.isTeam,
+                      teamMembers: a.teamMembers,
+                    }));
                   const unplacedDivisionAthletes = divisionAthletesList.filter(
                     (c) => !placedIds.has(c.id),
                   );
                   const allTournamentAthletes: BoutCompetitor[] = athletes
-                    .map((a) => ({ id: a.id, name: a.name, dojo: a.dojo }))
+                    .map((a) => ({
+                      id: a.id,
+                      name: a.name,
+                      dojo: a.dojo,
+                      isTeam: a.isTeam,
+                      teamMembers: a.teamMembers,
+                    }))
                     .sort((a, b) => a.name.localeCompare(b.name));
 
                   const activeSourceForThisBracket =
@@ -1514,14 +1476,14 @@ export function BracketsView({
                     <div className="space-y-4">
                       {/* INTERACTIVE FLOWCHART CONNECTOR BAR */}
                       {isConnectMode && (
-                        <div className="mt-4 rounded-xl bg-[#090d16] border border-amber-500/40 p-4 space-y-3 no-print">
+                        <div className="mt-4 rounded-[14px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#B9954D]/45 p-4 space-y-3 no-print">
                           <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="text-xs text-slate-200 flex items-center gap-2 flex-wrap">
-                              <Unlock className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <div className="text-xs text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-2 flex-wrap">
+                              <Unlock className="w-4 h-4 text-[#32835C] dark:text-[#4BC489] shrink-0" />
                               {activeSourceForThisBracket ? (
                                 <span>
                                   Connecting{' '}
-                                  <strong className="text-amber-300">
+                                  <strong className="text-[#8A692B] dark:text-[#DFBE76]">
                                     {activeSourceForThisBracket.competitor.name}
                                   </strong>{' '}
                                   — click any <strong>AKA</strong>, <strong>AO</strong>, or{' '}
@@ -1530,7 +1492,7 @@ export function BracketsView({
                               ) : activeTargetForThisBracket ? (
                                 <span>
                                   Target{' '}
-                                  <strong className="text-blue-300">
+                                  <strong className="text-[#2861CE] dark:text-[#6CA2FF]">
                                     {activeTargetForThisBracket.label}
                                   </strong>{' '}
                                   selected — click any athlete below or any player card in the flowchart.
@@ -1548,7 +1510,7 @@ export function BracketsView({
                                     setSelectedConnectSource(null);
                                     setSelectedPendingTarget(null);
                                   }}
-                                  className="px-2 py-0.5 text-[11px] font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 rounded"
+                                  className="px-2 py-0.5 text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[6px]"
                                 >
                                   Clear Selection
                                 </button>
@@ -1556,14 +1518,14 @@ export function BracketsView({
                             </div>
 
                             <div className="flex items-center gap-2 flex-wrap">
-                              <div className="inline-flex items-center p-0.5 rounded-lg bg-[#0F1624] border border-slate-700 text-[11px]">
+                              <div className="inline-flex items-center p-0.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] text-[11px]">
                                 <button
                                   type="button"
                                   onClick={() => setConnectActionMode('place')}
-                                  className={`px-2.5 py-1 rounded font-semibold transition-colors ${
+                                  className={`px-2.5 py-1 rounded-[8px] font-semibold transition-colors ${
                                     connectActionMode === 'place'
-                                      ? 'bg-blue-600 text-white'
-                                      : 'text-slate-400 hover:text-white'
+                                      ? 'bg-[#2861CE] text-white'
+                                      : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                                   }`}
                                 >
                                   Connect / Copy
@@ -1571,10 +1533,10 @@ export function BracketsView({
                                 <button
                                   type="button"
                                   onClick={() => setConnectActionMode('move')}
-                                  className={`px-2.5 py-1 rounded font-semibold transition-colors ${
+                                  className={`px-2.5 py-1 rounded-[8px] font-semibold transition-colors ${
                                     connectActionMode === 'move'
-                                      ? 'bg-amber-400 text-slate-950 font-bold'
-                                      : 'text-slate-400 hover:text-white'
+                                      ? 'bg-[#B9954D] text-white'
+                                      : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                                   }`}
                                 >
                                   Move / Swap
@@ -1588,7 +1550,7 @@ export function BracketsView({
                                   onClick={() =>
                                     void handleAutoFillBracketGaps(br, unplacedDivisionAthletes)
                                   }
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-[#2861CE] hover:bg-[#1D4ED8] disabled:opacity-50 rounded-[8px] transition-colors"
                                 >
                                   <Sparkles className="w-3.5 h-3.5" />
                                   Auto-Fill Gaps ({Math.min(unplacedDivisionAthletes.length, openGapCount)})
@@ -1597,9 +1559,9 @@ export function BracketsView({
                             </div>
                           </div>
 
-                          <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+                          <div className="pt-2 border-t border-[#E8E2D8] dark:border-[#22201D] flex flex-wrap items-center justify-between gap-3">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-[11px] font-semibold text-slate-400 mr-1">
+                              <span className="text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] mr-1">
                                 Unplaced / Spot Athletes:
                               </span>
                               {unplacedDivisionAthletes.length > 0 ? (
@@ -1613,10 +1575,10 @@ export function BracketsView({
                                       type="button"
                                       disabled={connectingBusy}
                                       onClick={() => handlePickAthleteFromTray(comp)}
-                                      className={`px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+                                      className={`px-2.5 py-1 rounded-[8px] border text-xs font-semibold transition-colors ${
                                         isPicked
-                                          ? 'bg-amber-400 text-slate-950 border-amber-300'
-                                          : 'bg-[#0F1624] text-slate-200 border-slate-700 hover:border-amber-400/70'
+                                          ? 'bg-[#B9954D] text-white border-[#B9954D]'
+                                          : 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] border-[#D8D0C2] dark:border-[#302D28] hover:border-[#B9954D]'
                                       }`}
                                     >
                                       {comp.name}
@@ -1629,7 +1591,7 @@ export function BracketsView({
                                   );
                                 })
                               ) : (
-                                <span className="text-[11px] text-slate-500">
+                                <span className="text-[11px] text-[#A09A90] dark:text-[#787268]">
                                   All athletes in {br.divisionName} are placed in the tree.
                                 </span>
                               )}
@@ -1644,7 +1606,7 @@ export function BracketsView({
                                 );
                                 if (found) handlePickAthleteFromTray(found);
                               }}
-                              className="px-2.5 py-1.5 text-xs bg-[#0F1624] border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500"
+                              className="px-2.5 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                             >
                               <option value="">+ Add any registered athlete to connect...</option>
                               {allTournamentAthletes.map((a) => (
@@ -1662,8 +1624,8 @@ export function BracketsView({
                           {br.rounds.map((round, rIdx) => {
                           const isFinalRound = rIdx === br.rounds.length - 1;
                           return (
-                            <div key={rIdx} className="flex flex-col min-w-[220px]">
-                              <div className="text-xs font-semibold text-slate-400 print-text-muted mb-4 text-center">
+                            <div key={rIdx} className="flex flex-col min-w-[228px]">
+                              <div className="text-xs font-semibold text-[#716D65] dark:text-[#A8A298] print-text-muted mb-4 text-center uppercase tracking-wider">
                                 {getRoundLabel(rIdx, br.rounds.length)}
                               </div>
 
@@ -1702,7 +1664,7 @@ export function BracketsView({
                                        {isFinalRound && !bout.isBye && (
                                          <div
                                            className={`mb-1.5 text-[11px] font-bold tracking-wide font-mono-tabular ${
-                                             bout.isThirdPlace ? 'text-orange-300' : 'text-amber-300'
+                                             bout.isThirdPlace ? 'text-[#C28A35] dark:text-[#E5AC4E]' : 'text-[#8A692B] dark:text-[#DFBE76]'
                                            }`}
                                          >
                                            {bout.isThirdPlace
@@ -1710,7 +1672,7 @@ export function BracketsView({
                                              : 'Championship Final (1st / 2nd)'}
                                          </div>
                                        )}
-                                       <div className="flex flex-col gap-1.5 w-[220px]">
+                                       <div className="flex flex-col gap-1.5 w-[228px]">
                                          {/* AKA SLOT */}
                                          <div
                                            role={isConnectMode ? 'button' : undefined}
@@ -1725,29 +1687,29 @@ export function BracketsView({
                                                handleFlowchartSlotClick(bout, 'aka', bout.aka);
                                              }
                                            }}
-                                           className={`px-3 py-2 rounded-lg border transition-all print-slot-aka ${
+                                           className={`px-3 py-2 rounded-[10px] border border-l-[3px] border-l-[#C83E35] transition-all print-slot-aka shadow-[0_1px_2px_rgba(39,37,31,0.03)] ${
                                              isConnectMode ? 'cursor-pointer' : ''
                                            } ${
                                              isAkaSource
-                                               ? 'bg-amber-950/60 border-amber-400 ring-2 ring-amber-400/70'
+                                               ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] ring-2 ring-[#B9954D]/50'
                                                : isAkaPendingTarget
-                                                 ? 'bg-blue-950/70 border-blue-400 border-dashed ring-2 ring-blue-400/70'
+                                                 ? 'bg-[#2861CE]/8 border-[#2861CE] border-dashed ring-2 ring-[#2861CE]/40'
                                                  : isConnectMode && activeSourceForThisBracket
-                                                   ? 'bg-red-950/70 border-amber-400/50 border-dashed hover:border-amber-400'
+                                                   ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#B9954D]/60 border-dashed hover:border-[#B9954D]'
                                                    : winnerIsAka
-                                                     ? 'bg-red-900/80 border-amber-400 print-winner-slot'
-                                                     : 'bg-red-950/60 border-red-900/60'
+                                                     ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#B9954D] ring-1 ring-[#B9954D]/35 print-winner-slot'
+                                                     : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D]'
                                            }`}
                                          >
                                            <div className="flex items-center justify-between gap-2">
-                                             <span className="text-xs font-bold text-white print-text-dark truncate">
+                                             <span className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] print-text-dark truncate">
                                                {bout.aka
                                                  ? bout.aka.name
                                                  : isConnectMode
                                                    ? '+ Connect AKA'
                                                    : 'TBD'}
                                              </span>
-                                             <span className="text-[11px] font-mono-tabular font-bold text-amber-300 print-text-dark shrink-0">
+                                             <span className="text-[11px] font-mono-tabular font-bold text-[#8A692B] dark:text-[#DFBE76] print-text-dark shrink-0">
                                                {bout.status === 'completed' && !bout.isBye
                                                  ? isKata
                                                    ? bout.kataScores?.aka.totalScore.toFixed(1) ?? ''
@@ -1756,22 +1718,24 @@ export function BracketsView({
                                              </span>
                                            </div>
                                            <div className="flex items-center justify-between gap-2 mt-0.5">
-                                             <span className="text-[11px] text-red-200/75 print-text-muted truncate">
-                                               {bout.aka?.dojo || (isConnectMode && !bout.aka ? 'Click to assign' : '')}
+                                             <span className="text-[11px] text-[#716D65] dark:text-[#A8A298] print-text-muted truncate">
+                                               {bout.aka?.teamMembers && bout.aka.teamMembers.length > 0
+                                                  ? `${bout.aka.dojo} · ${bout.aka.teamMembers.length} athletes`
+                                                  : bout.aka?.dojo || (isConnectMode && !bout.aka ? 'Click to assign' : '')}
                                              </span>
                                              {winnerIsAka && (
                                                <span className="inline-flex items-center gap-1 shrink-0">
                                                  {isKikenWin && (
-                                                   <span className="px-1 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-[9px] font-extrabold text-amber-300 print-text-dark uppercase">
+                                                   <span className="px-1 py-0.5 rounded bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/50 text-[9px] font-bold text-[#8A692B] dark:text-[#DFBE76] print-text-dark uppercase">
                                                      KIKEN
                                                    </span>
                                                  )}
                                                  {isShikkakuWin && (
-                                                   <span className="px-1 py-0.5 rounded bg-rose-500/20 border border-rose-400/70 text-[9px] font-extrabold text-rose-300 print-text-dark uppercase">
+                                                   <span className="px-1 py-0.5 rounded bg-[#C83E35]/10 border border-[#C83E35]/40 text-[9px] font-bold text-[#C83E35] dark:text-[#F26B61] print-text-dark uppercase">
                                                      SHIKKAKU
                                                    </span>
                                                  )}
-                                                 <span className="text-[10px] font-bold text-amber-300 print-text-dark">
+                                                 <span className="text-[10px] font-bold text-[#B9954D] dark:text-[#D9B76E] print-text-dark">
                                                    WIN
                                                  </span>
                                                </span>
@@ -1793,28 +1757,30 @@ export function BracketsView({
                                                handleFlowchartSlotClick(bout, 'ao', bout.ao);
                                              }
                                            }}
-                                           className={`px-3 py-2 rounded-lg border transition-all print-slot-ao ${
+                                           className={`px-3 py-2 rounded-[10px] border border-l-[3px] transition-all print-slot-ao shadow-[0_1px_2px_rgba(39,37,31,0.03)] ${
+                                             bout.isBye ? 'border-l-[#D8D0C2]' : 'border-l-[#2861CE]'
+                                           } ${
                                              isConnectMode ? 'cursor-pointer' : ''
                                            } ${
                                              isAoSource
-                                               ? 'bg-amber-950/60 border-amber-400 ring-2 ring-amber-400/70'
+                                               ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] ring-2 ring-[#B9954D]/50'
                                                : isAoPendingTarget
-                                                 ? 'bg-blue-950/70 border-blue-400 border-dashed ring-2 ring-blue-400/70'
+                                                 ? 'bg-[#2861CE]/8 border-[#2861CE] border-dashed ring-2 ring-[#2861CE]/40'
                                                  : isConnectMode && activeSourceForThisBracket
-                                                   ? 'bg-blue-950/70 border-amber-400/50 border-dashed hover:border-amber-400'
+                                                   ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#B9954D]/60 border-dashed hover:border-[#B9954D]'
                                                    : winnerIsAo
-                                                     ? 'bg-blue-900/80 border-amber-400 print-winner-slot'
+                                                     ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#B9954D] ring-1 ring-[#B9954D]/35 print-winner-slot'
                                                      : bout.isBye
-                                                       ? 'bg-slate-900/70 border-slate-800'
-                                                       : 'bg-blue-950/60 border-blue-900/60'
+                                                       ? 'bg-[#F7F4ED] dark:bg-[#000000] border-[#E8E2D8] dark:border-[#22201D]'
+                                                       : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D]'
                                            }`}
                                          >
                                            <div className="flex items-center justify-between gap-2">
                                              <span
                                                className={`text-xs font-bold truncate ${
                                                  bout.isBye && !isConnectMode
-                                                   ? 'text-slate-500 italic'
-                                                   : 'text-white print-text-dark'
+                                                   ? 'text-[#A09A90] dark:text-[#787268] italic'
+                                                   : 'text-[#27251F] dark:text-[#F5F2EB] print-text-dark'
                                                }`}
                                              >
                                                {bout.isBye
@@ -1827,7 +1793,7 @@ export function BracketsView({
                                                      ? '+ Connect AO'
                                                      : 'TBD'}
                                              </span>
-                                             <span className="text-[11px] font-mono-tabular font-bold text-amber-300 print-text-dark shrink-0">
+                                             <span className="text-[11px] font-mono-tabular font-bold text-[#8A692B] dark:text-[#DFBE76] print-text-dark shrink-0">
                                                {bout.status === 'completed' && !bout.isBye
                                                  ? isKata
                                                    ? bout.kataScores?.ao.totalScore.toFixed(1) ?? ''
@@ -1836,26 +1802,28 @@ export function BracketsView({
                                              </span>
                                            </div>
                                            <div className="flex items-center justify-between gap-2 mt-0.5">
-                                             <span className="text-[11px] text-blue-200/75 print-text-muted truncate">
+                                             <span className="text-[11px] text-[#716D65] dark:text-[#A8A298] print-text-muted truncate">
                                                {bout.isBye
                                                  ? isConnectMode
                                                    ? 'Click to fill match'
                                                    : 'Auto-advance'
-                                                 : bout.ao?.dojo || (isConnectMode && !bout.ao ? 'Click to assign' : '')}
+                                                 : bout.ao?.teamMembers && bout.ao.teamMembers.length > 0
+                                                    ? `${bout.ao.dojo} · ${bout.ao.teamMembers.length} athletes`
+                                                    : bout.ao?.dojo || (isConnectMode && !bout.ao ? 'Click to assign' : '')}
                                              </span>
                                              {winnerIsAo && (
                                                <span className="inline-flex items-center gap-1 shrink-0">
                                                  {isKikenWin && (
-                                                   <span className="px-1 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-[9px] font-extrabold text-amber-300 print-text-dark uppercase">
+                                                   <span className="px-1 py-0.5 rounded bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/50 text-[9px] font-bold text-[#8A692B] dark:text-[#DFBE76] print-text-dark uppercase">
                                                      KIKEN
                                                    </span>
                                                  )}
                                                  {isShikkakuWin && (
-                                                   <span className="px-1 py-0.5 rounded bg-rose-500/20 border border-rose-400/70 text-rose-300 text-[9px] font-extrabold print-text-dark uppercase">
+                                                   <span className="px-1 py-0.5 rounded bg-[#C83E35]/10 border border-[#C83E35]/40 text-[#C83E35] dark:text-[#F26B61] text-[9px] font-bold print-text-dark uppercase">
                                                      SHIKKAKU
                                                    </span>
                                                  )}
-                                                 <span className="text-[10px] font-bold text-amber-300 print-text-dark">
+                                                 <span className="text-[10px] font-bold text-[#B9954D] dark:text-[#D9B76E] print-text-dark">
                                                    WIN
                                                  </span>
                                                </span>
@@ -1865,16 +1833,16 @@ export function BracketsView({
                                        </div>
 
                                        {/* BOUT ACTION FOOTER */}
-                                       <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5 no-print w-[220px]">
+                                       <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5 no-print w-[228px]">
                                          {bout.isBye ? (
-                                           <span className="flex-1 min-w-0 text-[11px] text-slate-500 font-mono-tabular truncate">
+                                           <span className="flex-1 min-w-0 text-[11px] text-[#A09A90] dark:text-[#787268] font-mono-tabular truncate">
                                              Bout {bout.number} · BYE
                                            </span>
                                          ) : isPlayable ? (
                                            <button
                                              type="button"
                                              onClick={() => onOpenBout(bout.id)}
-                                             className="flex-1 min-w-0 py-1 px-2 text-[11px] font-semibold text-white bg-slate-800 hover:bg-blue-600 border border-slate-700 hover:border-blue-500 rounded transition-colors font-mono-tabular truncate"
+                                             className="flex-1 min-w-0 py-1 px-2 text-[11px] font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[8px] transition-colors font-mono-tabular truncate"
                                            >
                                              Bout {bout.number} ·{' '}
                                              {isKata
@@ -1884,10 +1852,10 @@ export function BracketsView({
                                                : 'Scoreboard'}
                                            </button>
                                          ) : bout.winner ? (
-                                           <div className="flex-1 min-w-0 flex items-center justify-between text-[11px] text-slate-400">
+                                           <div className="flex-1 min-w-0 flex items-center justify-between text-[11px] text-[#716D65] dark:text-[#A8A298]">
                                              <span
                                                className={`font-mono-tabular truncate ${
-                                                 isKikenWin ? 'text-amber-300 font-bold' : ''
+                                                 isKikenWin ? 'text-[#9C6C22] dark:text-[#EAB354] font-bold' : ''
                                                }`}
                                              >
                                                Bout {bout.number} · {bout.winReason || 'Completed'}
@@ -1897,7 +1865,7 @@ export function BracketsView({
                                                 type="button"
                                                 onClick={() => setResetTargetBout(bout)}
                                                 title="Reset bout result"
-                                                className="inline-flex items-center gap-0.5 text-slate-400 hover:text-amber-400 transition-colors shrink-0 ml-1"
+                                                className="inline-flex items-center gap-0.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#C83E35] transition-colors shrink-0 ml-1"
                                               >
                                                 <RotateCcw className="w-3 h-3" aria-hidden="true" />
                                                 Reset
@@ -1905,7 +1873,7 @@ export function BracketsView({
                                             )}
                                           </div>
                                         ) : (
-                                          <span className="flex-1 min-w-0 text-[11px] text-slate-500 font-mono-tabular truncate">
+                                          <span className="flex-1 min-w-0 text-[11px] text-[#A09A90] dark:text-[#787268] font-mono-tabular truncate">
                                             Bout {bout.number} · Awaiting feeder
                                           </span>
                                         )}
@@ -1918,7 +1886,7 @@ export function BracketsView({
                                               }
                                               title="Call Out Players (Indian Voice)"
                                               aria-label={`Call out Bout ${bout.number}`}
-                                              className="inline-flex items-center justify-center p-1 text-amber-300 bg-amber-950/40 hover:bg-amber-900/60 border border-amber-800/60 rounded transition-colors shrink-0"
+                                              className="inline-flex items-center justify-center p-1 text-[#8A692B] dark:text-[#DFBE76] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#D8D0C2] dark:border-[#302D28] rounded-[6px] transition-colors shrink-0"
                                             >
                                               <Volume2 className="w-3 h-3" aria-hidden="true" />
                                             </button>
@@ -1927,7 +1895,7 @@ export function BracketsView({
                                               onClick={() => onProjectBout(bout, br)}
                                               title="Display on Connected Arena TV"
                                               aria-label={`Project Bout ${bout.number} to Arena Display`}
-                                              className="inline-flex items-center justify-center p-1 text-blue-300 bg-blue-950/60 hover:bg-blue-900/70 border border-blue-800/80 rounded transition-colors shrink-0"
+                                              className="inline-flex items-center justify-center p-1 text-[#2861CE] dark:text-[#6CA2FF] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] border border-[#D8D0C2] dark:border-[#302D28] rounded-[6px] transition-colors shrink-0"
                                             >
                                               <Monitor className="w-3 h-3" aria-hidden="true" />
                                             </button>
@@ -1942,9 +1910,9 @@ export function BracketsView({
                                               : 'Manual bout edit (Tatami Manager & Official passwords required)'
                                           }
                                           aria-label={`Manually edit Bout ${bout.number}`}
-                                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded transition-colors shrink-0"
+                                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] rounded-[6px] transition-colors shrink-0"
                                         >
-                                          <Pencil className="w-3 h-3 text-amber-400" aria-hidden="true" />
+                                          <Pencil className="w-3 h-3 text-[#B9954D] dark:text-[#D9B76E]" aria-hidden="true" />
                                           {bout.isBye ? 'Fill' : 'Edit'}
                                         </button>
                                       </div>
@@ -1956,8 +1924,8 @@ export function BracketsView({
                                           className={`hidden md:block absolute -right-8 top-1/2 w-8 h-px ${
                                             isConnectMode &&
                                             (isAkaSource || isAoSource || isAkaPendingTarget || isAoPendingTarget)
-                                              ? 'bg-amber-400'
-                                              : 'bg-slate-700'
+                                              ? 'bg-[#B9954D]'
+                                              : 'bg-[#D8D0C2]'
                                           }`}
                                         />
                                       )}
@@ -1972,15 +1940,15 @@ export function BracketsView({
                     {/* CHAMPION COLUMN */}
                     {br.champion && (
                       <div className="flex flex-col justify-center pl-2 min-w-[180px]">
-                        <div className="rounded-xl bg-amber-950/25 border border-amber-500/40 p-5 text-center print-card">
-                          <Trophy className="w-8 h-8 text-amber-400 mx-auto mb-2" aria-hidden="true" />
-                          <div className="text-xs font-bold text-amber-400 print-text-dark">
+                        <div className="rounded-[16px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/45 p-5 text-center print-card">
+                          <Trophy className="w-8 h-8 text-[#B9954D] dark:text-[#D9B76E] mx-auto mb-2" aria-hidden="true" />
+                          <div className="text-xs font-bold text-[#8A692B] dark:text-[#DFBE76] print-text-dark">
                             Division Champion
                           </div>
-                          <div className="text-base font-extrabold text-white print-text-dark mt-1">
+                          <div className="text-base font-bold text-[#27251F] dark:text-[#F5F2EB] print-text-dark mt-1">
                             {br.champion.name}
                           </div>
-                          <div className="text-xs text-slate-400 print-text-muted mt-0.5">
+                          <div className="text-xs text-[#716D65] dark:text-[#A8A298] print-text-muted mt-0.5">
                             {br.champion.dojo}
                           </div>
                         </div>
@@ -1988,6 +1956,100 @@ export function BracketsView({
                     )}
                       </div>
                     </div>
+
+                    {/* WKF REPECHAGE A & B POOLS (SHOWN WHEN ENABLED) */}
+                    {(() => {
+                      const appCfg = loadAppSettings();
+                      const overrideVal =
+                        appCfg.categoryRepechageOverrides?.[br.divisionName];
+                      const effectiveRepechage =
+                        typeof overrideVal === 'boolean'
+                          ? overrideVal
+                          : typeof br.repechageEnabled === 'boolean'
+                            ? br.repechageEnabled
+                            : appCfg.repechageEnabled;
+                      const rep = computeRepechagePools(
+                        { ...br, repechageEnabled: effectiveRepechage },
+                        effectiveRepechage,
+                      );
+                      if (!rep.enabled || br.rounds.length < 2) return null;
+
+                      const renderPool = (pool: typeof rep.poolA) => (
+                        <div className="rounded-[12px] bg-[#F7F4ED] dark:bg-[#0C0D10] border border-[#E8E2D8] dark:border-[#262A33] p-4 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold uppercase tracking-wider text-[#27251F] dark:text-[#F3F4F6]">
+                              Repechage Pool {pool.side} (Bronze {pool.side === 'A' ? '1' : '2'})
+                            </span>
+                            {pool.finalist ? (
+                              <span className="text-[11px] text-[#716D65] dark:text-[#9CA3AF] truncate">
+                                Lost to {pool.finalist.name}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-[#A09A90] dark:text-[#6B7280]">
+                                Awaiting Finalist {pool.side}
+                              </span>
+                            )}
+                          </div>
+
+                          {pool.losersInOrder.length === 0 ? (
+                            <p className="text-xs text-[#716D65] dark:text-[#9CA3AF]">
+                              Competitors defeated by Finalist {pool.side} will appear here automatically in round order.
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {pool.losersInOrder.map((entry, idx) => (
+                                <div
+                                  key={`${pool.side}-${entry.competitor.id}-${entry.boutNumber}`}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#14161B] border border-[#E8E2D8] dark:border-[#262A33] text-xs"
+                                >
+                                  <span className="text-[10px] font-semibold text-[#B9954D] dark:text-[#D4AF37] tabular-nums">
+                                    {entry.roundLabel}
+                                  </span>
+                                  <span className="font-semibold text-[#27251F] dark:text-[#F3F4F6]">
+                                    {entry.competitor.name}
+                                  </span>
+                                  {idx < pool.losersInOrder.length - 1 && (
+                                    <span className="text-[#9CA3AF] ml-1" aria-hidden="true">
+                                      →
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {pool.bronzeMatch && pool.bronzeMatch.aka && pool.bronzeMatch.ao && (
+                            <div className="pt-2 border-t border-[#E8E2D8] dark:border-[#262A33] text-[11px] text-[#716D65] dark:text-[#9CA3AF]">
+                              Bronze Match {pool.side}:{' '}
+                              <span className="font-semibold text-[#27251F] dark:text-[#F3F4F6]">
+                                {pool.bronzeMatch.aka.name}
+                              </span>{' '}
+                              vs{' '}
+                              <span className="font-semibold text-[#27251F] dark:text-[#F3F4F6]">
+                                {pool.bronzeMatch.ao.name}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+
+                      return (
+                        <div className="mt-5 pt-4 border-t border-[#E8E2D8] dark:border-[#262A33] space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#B9954D] dark:text-[#D4AF37]">
+                              WKF Repechage (2 Bronze Medals)
+                            </span>
+                            <span className="text-[11px] text-[#716D65] dark:text-[#9CA3AF]">
+                              Pool A &amp; Pool B winners feed Final · Repechage A &amp; B award Bronze 1 &amp; 2
+                            </span>
+                          </div>
+                          <div className="grid md:grid-cols-2 gap-3">
+                            {renderPool(rep.poolA)}
+                            {renderPool(rep.poolB)}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                   );
                 })()}
@@ -1996,13 +2058,13 @@ export function BracketsView({
           })}
         </div>
       ) : (
-        <div className="rounded-xl bg-[#111827] border border-slate-800 p-12 text-center">
-          <h2 className="text-base font-bold text-slate-200">
+        <div className="rounded-[16px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-12 text-center shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+          <h2 className="text-base font-bold text-[#27251F] dark:text-[#F5F2EB]">
             {brackets.length === 0
               ? 'No brackets generated yet'
               : 'No brackets match this discipline filter'}
           </h2>
-          <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
+          <p className="text-sm text-[#716D65] dark:text-[#A8A298] mt-1 max-w-md mx-auto">
             {brackets.length === 0
               ? 'Ensure at least 2 athletes belong to a Kata or Kumite division, then click Generate Brackets.'
               : 'Switch the discipline filter above to view your active tournament trees.'}
@@ -2012,7 +2074,7 @@ export function BracketsView({
               type="button"
               onClick={handleGenerate}
               disabled={generating}
-              className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+              className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors"
             >
               <Zap className="w-3.5 h-3.5" aria-hidden="true" />
               Generate Brackets

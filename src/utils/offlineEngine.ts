@@ -14,6 +14,7 @@ import type {
   KataPoolScoreEntry,
   ManualBoutEditPayload,
   PodiumSlots,
+  TeamKumiteSeries,
   TournamentState,
 } from '../types';
 import { loadAppSettings } from './appSettings';
@@ -45,11 +46,18 @@ function recalculateAthleteDivisions(
     kataDivision:
       a.discipline === 'Kumite'
         ? '—'
-        : assignKataDivision(a.gender, a.dob, state.kataDivisions, cutoffDate),
+        : assignKataDivision(a.gender, a.dob, state.kataDivisions, cutoffDate, Boolean(a.isTeam)),
     kumiteDivision:
       a.discipline === 'Kata'
         ? '—'
-        : assignKumiteDivision(a.gender, a.dob, a.weight, state.kumiteDivisions, cutoffDate),
+        : assignKumiteDivision(
+            a.gender,
+            a.dob,
+            a.weight,
+            state.kumiteDivisions,
+            cutoffDate,
+            Boolean(a.isTeam),
+          ),
   }));
 }
 
@@ -77,6 +85,8 @@ export function createDivisionLocal(
     minAge: number;
     maxAge: number;
     maxWeight: number;
+    isTeam?: boolean;
+    teamSize?: number;
   },
 ): TournamentState {
   const newDiv: Division = {
@@ -87,6 +97,7 @@ export function createDivisionLocal(
     minAge: input.minAge,
     maxAge: input.maxAge,
     maxWeight: input.discipline === 'kumite' ? input.maxWeight : 0,
+    ...(input.isTeam ? { isTeam: true, teamSize: input.teamSize ?? 3 } : {}),
     createdAt: new Date().toISOString(),
   };
 
@@ -112,6 +123,8 @@ export function updateDivisionLocal(
     minAge: number;
     maxAge: number;
     maxWeight: number;
+    isTeam?: boolean;
+    teamSize?: number;
   },
 ): TournamentState {
   const updateList = (list: Division[]) =>
@@ -125,6 +138,8 @@ export function updateDivisionLocal(
             minAge: input.minAge,
             maxAge: input.maxAge,
             maxWeight: input.discipline === 'kumite' ? input.maxWeight : 0,
+            isTeam: Boolean(input.isTeam),
+            teamSize: input.isTeam ? input.teamSize ?? d.teamSize ?? 3 : undefined,
           }
         : d,
     );
@@ -169,6 +184,45 @@ export function loadWkfDivisionsLocal(
         minAge: seed.minAge,
         maxAge: seed.maxAge,
         maxWeight: seed.maxWeight,
+        ...(seed.isTeam ? { isTeam: true, teamSize: seed.teamSize ?? 3 } : {}),
+        createdAt: now,
+      };
+      if (seed.discipline === 'kata') baseKata.push(div);
+      else baseKumite.push(div);
+    }
+  }
+
+  const next: TournamentState = {
+    ...state,
+    kataDivisions: baseKata,
+    kumiteDivisions: baseKumite,
+  };
+  return { ...next, athletes: recalculateAthleteDivisions(next) };
+}
+
+export function loadTeamWkfDivisionsLocal(state: TournamentState): TournamentState {
+  const now = new Date().toISOString();
+  const baseKata = [...state.kataDivisions];
+  const baseKumite = [...state.kumiteDivisions];
+  const existing = new Set([
+    ...baseKata.map((d) => `kata|${d.name}`),
+    ...baseKumite.map((d) => `kumite|${d.name}`),
+  ]);
+
+  for (const seed of WKF_STANDARD_DIVISIONS) {
+    if (!seed.isTeam) continue;
+    const key = `${seed.discipline}|${seed.name}`;
+    if (!existing.has(key)) {
+      const div: Division = {
+        id: clientUid(),
+        discipline: seed.discipline,
+        name: seed.name,
+        gender: seed.gender,
+        minAge: seed.minAge,
+        maxAge: seed.maxAge,
+        maxWeight: seed.maxWeight,
+        isTeam: true,
+        teamSize: seed.teamSize ?? 3,
         createdAt: now,
       };
       if (seed.discipline === 'kata') baseKata.push(div);
@@ -198,6 +252,7 @@ export function createAthleteLocal(
   input: BulkAthleteInput,
 ): TournamentState {
   const cutoffDate = state.ageCutoffDate;
+  const isTeam = Boolean(input.isTeam);
   const athlete: Athlete = {
     id: clientUid(),
     name: input.name.trim(),
@@ -206,10 +261,11 @@ export function createAthleteLocal(
     weight: input.weight,
     dojo: input.dojo.trim(),
     discipline: input.discipline,
+    ...(isTeam ? { isTeam: true, teamMembers: (input.teamMembers ?? []).filter(Boolean) } : {}),
     kataDivision:
       input.discipline === 'Kumite'
         ? '—'
-        : assignKataDivision(input.gender, input.dob, state.kataDivisions, cutoffDate),
+        : assignKataDivision(input.gender, input.dob, state.kataDivisions, cutoffDate, isTeam),
     kumiteDivision:
       input.discipline === 'Kata'
         ? '—'
@@ -219,6 +275,7 @@ export function createAthleteLocal(
             input.weight,
             state.kumiteDivisions,
             cutoffDate,
+            isTeam,
           ),
     checkedIn: false,
     checkedInAt: null,
@@ -234,6 +291,7 @@ export function updateAthleteLocal(
   input: BulkAthleteInput,
 ): TournamentState {
   const cutoffDate = state.ageCutoffDate;
+  const isTeam = Boolean(input.isTeam);
   return {
     ...state,
     athletes: state.athletes.map((a) =>
@@ -246,10 +304,18 @@ export function updateAthleteLocal(
             weight: input.weight,
             dojo: input.dojo.trim(),
             discipline: input.discipline,
+            isTeam,
+            teamMembers: isTeam ? (input.teamMembers ?? []).filter(Boolean) : undefined,
             kataDivision:
               input.discipline === 'Kumite'
                 ? '—'
-                : assignKataDivision(input.gender, input.dob, state.kataDivisions, cutoffDate),
+                : assignKataDivision(
+                    input.gender,
+                    input.dob,
+                    state.kataDivisions,
+                    cutoffDate,
+                    isTeam,
+                  ),
             kumiteDivision:
               input.discipline === 'Kata'
                 ? '—'
@@ -259,6 +325,7 @@ export function updateAthleteLocal(
                     input.weight,
                     state.kumiteDivisions,
                     cutoffDate,
+                    isTeam,
                   ),
           }
         : a,
@@ -272,32 +339,37 @@ export function bulkCreateAthletesLocal(
 ): { addedCount: number; state: TournamentState } {
   const cutoffDate = state.ageCutoffDate;
   const now = new Date().toISOString();
-  const created: Athlete[] = items.map((item) => ({
-    id: clientUid(),
-    name: item.name.trim(),
-    dob: item.dob,
-    gender: item.gender,
-    weight: item.weight,
-    dojo: item.dojo.trim(),
-    discipline: item.discipline,
-    kataDivision:
-      item.discipline === 'Kumite'
-        ? '—'
-        : assignKataDivision(item.gender, item.dob, state.kataDivisions, cutoffDate),
-    kumiteDivision:
-      item.discipline === 'Kata'
-        ? '—'
-        : assignKumiteDivision(
-            item.gender,
-            item.dob,
-            item.weight,
-            state.kumiteDivisions,
-            cutoffDate,
-          ),
-    checkedIn: false,
-    checkedInAt: null,
-    createdAt: now,
-  }));
+  const created: Athlete[] = items.map((item) => {
+    const isTeam = Boolean(item.isTeam);
+    return {
+      id: clientUid(),
+      name: item.name.trim(),
+      dob: item.dob,
+      gender: item.gender,
+      weight: item.weight,
+      dojo: item.dojo.trim(),
+      discipline: item.discipline,
+      ...(isTeam ? { isTeam: true, teamMembers: (item.teamMembers ?? []).filter(Boolean) } : {}),
+      kataDivision:
+        item.discipline === 'Kumite'
+          ? '—'
+          : assignKataDivision(item.gender, item.dob, state.kataDivisions, cutoffDate, isTeam),
+      kumiteDivision:
+        item.discipline === 'Kata'
+          ? '—'
+          : assignKumiteDivision(
+              item.gender,
+              item.dob,
+              item.weight,
+              state.kumiteDivisions,
+              cutoffDate,
+              isTeam,
+            ),
+      checkedIn: false,
+      checkedInAt: null,
+      createdAt: now,
+    };
+  });
 
   return {
     addedCount: created.length,
@@ -356,6 +428,7 @@ export function generateBracketsLocal(state: TournamentState): {
   const defaultDur = defaults.defaultKumiteDurationSec || 120;
   const defaultGap = defaults.defaultKumitePointGap || 8;
   const defaultKataMode = defaults.defaultKataMode || 'pool';
+  const defaultRepechage = defaults.repechageEnabled !== false;
   const useSameDojoSeparation = Boolean(defaults.sameDojoSeparationEnabled);
 
   for (const key of Object.keys(grouped).sort()) {
@@ -373,18 +446,26 @@ export function generateBracketsLocal(state: TournamentState): {
     const round1: Bout[] = [];
     let bracketBoutCount = 0;
 
+    const toCompetitor = (a: Athlete) => ({
+      id: a.id,
+      name: a.name,
+      dojo: a.dojo,
+      ...(a.isTeam ? { isTeam: true, teamMembers: a.teamMembers } : {}),
+    });
+
     for (let i = 0; i < separatedSlots.length; i++) {
       const slot = separatedSlots[i];
       if (slot.isBye || !slot.ao) {
+        const akaComp = toCompetitor(slot.aka);
         round1.push({
           id: clientUid(),
           bracketId,
           round: 1,
           slotIndex: i,
           number: boutCounter++,
-          aka: { id: slot.aka.id, name: slot.aka.name, dojo: slot.aka.dojo },
+          aka: akaComp,
           ao: { id: 'BYE', name: 'BYE', dojo: '', isBye: true },
-          winner: { id: slot.aka.id, name: slot.aka.name, dojo: slot.aka.dojo },
+          winner: akaComp,
           winReason: 'BYE',
           isBye: true,
           akaScore: 0,
@@ -406,8 +487,8 @@ export function generateBracketsLocal(state: TournamentState): {
           round: 1,
           slotIndex: i,
           number: boutCounter++,
-          aka: { id: slot.aka.id, name: slot.aka.name, dojo: slot.aka.dojo },
-          ao: { id: slot.ao.id, name: slot.ao.name, dojo: slot.ao.dojo },
+          aka: toCompetitor(slot.aka),
+          ao: toCompetitor(slot.ao),
           winner: null,
           winReason: null,
           isBye: false,
@@ -422,6 +503,7 @@ export function generateBracketsLocal(state: TournamentState): {
           pointGap: defaultGap,
           atoshiBarakuSeconds: 15,
           status: 'pending',
+          pool: separatedSlots.length >= 2 ? (i < separatedSlots.length / 2 ? 'A' : 'B') : undefined,
         });
         bracketBoutCount++;
       }
@@ -527,6 +609,21 @@ export function generateBracketsLocal(state: TournamentState): {
       });
     }
 
+    const effectiveKataMode =
+      discipline === 'kata'
+        ? (defaults.categoryKataModeOverrides?.[divisionName] ?? defaultKataMode)
+        : undefined;
+    const effectiveRepechage =
+      typeof defaults.categoryRepechageOverrides?.[divisionName] === 'boolean'
+        ? defaults.categoryRepechageOverrides[divisionName]
+        : defaultRepechage;
+
+    const divPool = discipline === 'kata' ? state.kataDivisions : state.kumiteDivisions;
+    const matchedDiv = divPool.find((d) => d.name === divisionName);
+    const bracketIsTeam = Boolean(
+      matchedDiv?.isTeam || divAthletes.some((a) => Boolean(a.isTeam)) || /\bteam\b/i.test(divisionName),
+    );
+
     totalBouts += bracketBoutCount;
     brackets.push({
       id: bracketId,
@@ -535,7 +632,9 @@ export function generateBracketsLocal(state: TournamentState): {
       athleteCount: divAthletes.length,
       boutCount: bracketBoutCount,
       champion: null,
-      kataMode: discipline === 'kata' ? defaultKataMode : undefined,
+      kataMode: effectiveKataMode,
+      repechageEnabled: effectiveRepechage,
+      ...(bracketIsTeam ? { isTeam: true, teamSize: matchedDiv?.teamSize ?? 3 } : {}),
       rounds,
       createdAt: now,
     });
@@ -572,6 +671,7 @@ export function updateBoutStateLocal(
     status?: BoutStatus;
     timeline?: BoutTimelineEntry[];
     officialSignOff?: BoutSignOff | null;
+    teamSeries?: TeamKumiteSeries | null;
   },
 ): TournamentState {
   return {

@@ -1,24 +1,49 @@
+import type { User } from 'firebase/auth';
 import type {
   BoutSide,
   BoutSignOff,
   BoutStatus,
   BoutTimelineEntry,
+  Bracket,
   BulkAthleteInput,
+  Division,
   DivisionDiscipline,
   Gender,
   KataJudgingMode,
   ManualBoutEditPayload,
   PodiumSlots,
   SecurityStatus,
+  SyncStateInfo,
+  TeamKumiteSeries,
   TournamentState,
 } from './types';
-import { loadAppSettings } from './utils/appSettings';
-import { loadLocalSnapshot, saveLocalSnapshot } from './utils/localDb';
 import {
-  getJoinedRemoteServerUrl,
-  hasActiveBackendServer,
-  resolveApiUrl,
-} from './utils/serverEndpoint';
+  auth,
+  getActiveCloudTournamentId,
+  setActiveCloudTournamentId,
+} from './lib/firebase';
+import {
+  deleteCloudAthlete,
+  deleteCloudDivision,
+  formatCloudSyncError,
+  isQuotaOrNetworkError,
+  kataModeToScoringType,
+  listCloudTournaments,
+  loadTournamentFromCloud,
+  saveCloudAthlete,
+  saveCloudBracket,
+  saveCloudDivision,
+  saveTournamentToCloud,
+  scoringTypeToKataMode,
+} from './lib/firestoreSync';
+import { loadAppSettings, saveAppSettings } from './utils/appSettings';
+import { getActiveWorkspaceOwnerUid } from './utils/workspaceRoles';
+import {
+  loadLocalBackupMirror,
+  loadLocalSnapshot,
+  saveLocalBackupMirror,
+  saveLocalSnapshot,
+} from './utils/localDb';
 import {
   bulkCreateAthletesLocal,
   clearAllAthletesLocal,
@@ -31,6 +56,7 @@ import {
   deleteDivisionLocal,
   deleteKataPoolEntryLocal,
   generateBracketsLocal,
+  loadTeamWkfDivisionsLocal,
   loadWkfDivisionsLocal,
   manualEditBoutLocal,
   resetBoutLocal,
@@ -50,66 +76,128 @@ import {
   getLocalSecurityStatus,
   recoverLocalTatamiManagerPassword,
   saveLocalSecurityPasswords,
-  syncLocalDualAuthPasswords,
-  syncLocalRecoveredTmPassword,
   verifyLocalDualPasswords,
 } from './utils/security';
 
-class HttpValidationError extends Error {
-  status: number;
-  fromServerJson: boolean;
-  constructor(message: string, status: number, fromServerJson = false) {
-    super(message);
-    this.status = status;
-    this.fromServerJson = fromServerJson;
+export interface MutationSyncMeta {
+  savedOffline?: boolean;
+  syncError?: string;
+}
+
+type CloudSyncOperation = (ctx: {
+  user: User;
+  tournamentId: string;
+  tournamentName: string;
+  prevState: TournamentState;
+  nextState: TournamentState;
+  lastUpdated: number;
+  hasLoadedFromCloud: boolean;
+}) => Promise<void>;
+
+// Strict Load-Before-Save Gate per `${uid}__${tournamentId}`
+const loadedCloudKeys = new Set<string>();
+const tournamentNameMap = new Map<string, string>();
+let lastKnownState: TournamentState | null = null;
+
+function cloudKey(uid: string, tournamentId: string): string {
+  return `${uid}__${tournamentId}`;
+}
+
+function resolveTournamentName(uid: string, tournamentId: string): string {
+  return (
+    tournamentNameMap.get(cloudKey(uid, tournamentId)) ??
+    (tournamentId === 'default' ? 'Main Tournament' : tournamentId)
+  );
+}
+
+let currentSyncState: SyncStateInfo = {
+  status: 'loading',
+  message: 'Loading tournament data...',
+  pendingSync: false,
+  hasLoadedFromCloud: false,
+  lastUpdated: null,
+  lastSyncedAt: null,
+  errorDetail: null,
+};
+
+const syncListeners = new Set<(info: SyncStateInfo) => void>();
+
+function emitSyncState(patch: Partial<SyncStateInfo>): void {
+  currentSyncState = { ...currentSyncState, ...patch };
+  for (const listener of syncListeners) {
+    try {
+      listener(currentSyncState);
+    } catch {
+      // Ignore listener errors
+    }
   }
 }
 
-async function serverRequest<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(resolveApiUrl(url), {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers ?? {}),
-    },
-    ...options,
+export function getSyncState(): SyncStateInfo {
+  return currentSyncState;
+}
+
+export function subscribeSyncState(listener: (info: SyncStateInfo) => void): () => void {
+  syncListeners.add(listener);
+  listener(currentSyncState);
+  return () => {
+    syncListeners.delete(listener);
+  };
+}
+
+export function hasLoadedFromCloudFor(uid: string, tournamentId: string): boolean {
+  return loadedCloudKeys.has(cloudKey(uid, tournamentId));
+}
+
+export function clearCloudLoadGate(): void {
+  loadedCloudKeys.clear();
+  emitSyncState({
+    status: 'loading',
+    message: 'Loading tournament data...',
+    hasLoadedFromCloud: false,
+    errorDetail: null,
   });
+}
 
-  const rawText = await res.text().catch(() => '');
-  let data: (T & { error?: string }) | null = null;
-  if (rawText) {
-    try {
-      data = JSON.parse(rawText) as T & { error?: string };
-    } catch {
-      data = null;
-    }
+function findBracketByBoutId(state: TournamentState, boutId: string): Bracket | null {
+  for (const br of state.brackets) {
+    if (br.rounds.some((r) => r.some((b) => b.id === boutId))) return br;
+    if (br.repechageA?.some((b) => b.id === boutId)) return br;
+    if (br.repechageB?.some((b) => b.id === boutId)) return br;
   }
+  return null;
+}
 
-  if (!res.ok) {
-    const serverMessage =
-      data && typeof data.error === 'string' && data.error.trim().length > 0
-        ? data.error.trim()
-        : '';
-    const fallbackMessage =
-      res.status === 401 || res.status === 403
-        ? 'Password verification failed. Please verify the Official or Manager password.'
-        : `Request failed with status ${res.status}`;
-    throw new HttpValidationError(
-      serverMessage || fallbackMessage,
-      res.status,
-      Boolean(serverMessage),
-    );
-  }
+function findAllDivisions(state: TournamentState): Division[] {
+  return [...state.kataDivisions, ...state.kumiteDivisions];
+}
 
-  if (data === null) {
-    throw new Error('Server returned a non-JSON response.');
-  }
-
-  return data;
+function findAddedOrChangedById<T extends { id: string }>(
+  prev: T[],
+  next: T[],
+): T[] {
+  const prevMap = new Map(prev.map((item) => [item.id, JSON.stringify(item)]));
+  return next.filter((item) => prevMap.get(item.id) !== JSON.stringify(item));
 }
 
 async function getBaselineLocalState(): Promise<TournamentState> {
+  const user = auth.currentUser;
+  const activeId = getActiveCloudTournamentId();
+  if (user) {
+    const mirror = loadLocalBackupMirror(getActiveWorkspaceOwnerUid(user.uid), activeId);
+    if (mirror) {
+      lastKnownState = mirror.state;
+      return mirror.state;
+    }
+  }
+  if (lastKnownState) {
+    return lastKnownState;
+  }
   const snap = await loadLocalSnapshot();
-  if (snap) return snap.state;
+  if (snap) {
+    lastKnownState = snap.state;
+    return snap.state;
+  }
   return {
     kataDivisions: [],
     kumiteDivisions: [],
@@ -118,129 +206,605 @@ async function getBaselineLocalState(): Promise<TournamentState> {
   };
 }
 
-async function withOfflineFallback<T extends { state: TournamentState }>(
-  remoteCall: () => Promise<T>,
-  localFallback: (current: TournamentState) => T,
-): Promise<T & { savedOffline?: boolean }> {
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-  const hasServer = hasActiveBackendServer();
-  if (isOnline && hasServer) {
-    try {
-      const result = await remoteCall();
-      await saveLocalSnapshot(result.state, false);
-      return result;
-    } catch (err) {
-      if (
-        err instanceof HttpValidationError &&
-        err.fromServerJson &&
-        err.status >= 400 &&
-        err.status < 500
-      ) {
-        throw err;
-      }
-      // Network failure, proxy 403 HTML, or server unavailable: fall through to local IndexedDB persistence
+function buildFullSyncOp(): CloudSyncOperation {
+  return async ({ user, tournamentId, tournamentName, nextState, lastUpdated, hasLoadedFromCloud }) => {
+    if (!hasLoadedFromCloud) {
+      throw new Error(
+        'Cloud workspace has not finished loading yet. Saved to local backup — click Sync Now when online to upload.',
+      );
     }
+    const settings = loadAppSettings();
+    await saveTournamentToCloud(user, tournamentId, tournamentName, nextState, {
+      kataScoringType: kataModeToScoringType(settings.defaultKataMode),
+      repechageEnabled: settings.repechageEnabled,
+    });
+    void lastUpdated;
+  };
+}
+
+async function persistDualLayer(
+  prevState: TournamentState,
+  rawNextState: TournamentState,
+  cloudOp: CloudSyncOperation,
+): Promise<{ nextState: TournamentState; savedOffline: boolean; syncError?: string }> {
+  const now = Date.now();
+  const nextState: TournamentState = {
+    ...rawNextState,
+    initialized: true,
+    lastUpdated: now,
+  };
+  lastKnownState = nextState;
+
+  const user = auth.currentUser;
+  const activeId = getActiveCloudTournamentId();
+
+  const wsUid = user ? getActiveWorkspaceOwnerUid(user.uid) : null;
+
+  // Layer 1 (Immediate local mirror + IndexedDB so data is 100% preserved even if tab closes or quota fails)
+  if (wsUid) {
+    saveLocalBackupMirror(wsUid, activeId, nextState, true, now);
+  }
+  await saveLocalSnapshot(nextState, true);
+
+  if (!user || !wsUid) {
+    emitSyncState({
+      status: 'offline_backup',
+      message: 'Local Backup Only (Sign in to Sync)',
+      pendingSync: true,
+      lastUpdated: now,
+      errorDetail: null,
+    });
+    return { nextState, savedOffline: true };
   }
 
-  const current = await getBaselineLocalState();
-  const localResult = localFallback(current);
-  await saveLocalSnapshot(localResult.state, hasServer);
-  return { ...localResult, savedOffline: hasServer };
+  const key = cloudKey(wsUid, activeId);
+  const loaded = loadedCloudKeys.has(key);
+  const tournamentName = resolveTournamentName(wsUid, activeId);
+
+  emitSyncState({
+    status: 'saving',
+    message: 'Saving...',
+    pendingSync: true,
+    lastUpdated: now,
+    errorDetail: null,
+  });
+
+  // Layer 2 (Immediate direct Firestore write/delete with try/catch — never fail silently)
+  try {
+    await cloudOp({
+      user,
+      tournamentId: activeId,
+      tournamentName,
+      prevState,
+      nextState,
+      lastUpdated: now,
+      hasLoadedFromCloud: loaded,
+    });
+    saveLocalBackupMirror(wsUid, activeId, nextState, false, now);
+    await saveLocalSnapshot(nextState, false);
+    emitSyncState({
+      status: 'saved',
+      message: 'Saved to MySQL Cloud',
+      pendingSync: false,
+      lastUpdated: now,
+      lastSyncedAt: now,
+      errorDetail: null,
+    });
+    return { nextState, savedOffline: false };
+  } catch (error) {
+    const syncError = formatCloudSyncError(error);
+    console.warn('[KAAI Cloud Sync] MySQL Cloud write/delete failed (using local backup):', error);
+    saveLocalBackupMirror(wsUid, activeId, nextState, true, now);
+    await saveLocalSnapshot(nextState, true);
+    emitSyncState({
+      status: isQuotaOrNetworkError(error) ? 'offline_backup' : 'error',
+      message: 'Local Backup Only (Sync Pending)',
+      pendingSync: true,
+      lastUpdated: now,
+      errorDetail: syncError,
+    });
+    return { nextState, savedOffline: true, syncError };
+  }
+}
+
+async function runMutation<T extends { state: TournamentState }>(
+  localOp: (current: TournamentState) => T,
+  cloudOp: CloudSyncOperation = buildFullSyncOp(),
+): Promise<T & MutationSyncMeta> {
+  const prevState = await getBaselineLocalState();
+  const result = localOp(prevState);
+  const persisted = await persistDualLayer(prevState, result.state, cloudOp);
+  return {
+    ...result,
+    state: persisted.nextState,
+    savedOffline: persisted.savedOffline,
+    ...(persisted.syncError ? { syncError: persisted.syncError } : {}),
+  };
 }
 
 export const api = {
-  initializeState: async (): Promise<{
+  getSyncState,
+  subscribeSyncState,
+  hasLoadedFromCloudFor,
+
+  initializeState: async (
+    explicitUser?: User | null,
+  ): Promise<{
     state: TournamentState;
     pendingSync: boolean;
     source: 'device' | 'server';
+    tournamentId: string;
+    tournamentName: string;
+    syncError?: string;
   }> => {
+    const user = explicitUser ?? auth.currentUser;
+    const preferredId = getActiveCloudTournamentId();
     const localSnap = await loadLocalSnapshot();
 
-    if (!hasActiveBackendServer()) {
-      if (localSnap) {
-        return { state: localSnap.state, pendingSync: false, source: 'device' };
+    emitSyncState({
+      status: 'loading',
+      message: 'Loading tournament data...',
+      hasLoadedFromCloud: false,
+      errorDetail: null,
+    });
+
+    if (user) {
+      const wsUid = getActiveWorkspaceOwnerUid(user.uid);
+      const mirror = loadLocalBackupMirror(wsUid, preferredId);
+      try {
+        const list = await listCloudTournaments(wsUid);
+        if (list.length > 0) {
+          const chosen = list.find((item) => item.id === preferredId) ?? list[0];
+          setActiveCloudTournamentId(chosen.id);
+          const chosenKey = cloudKey(wsUid, chosen.id);
+          tournamentNameMap.set(chosenKey, chosen.name);
+
+          const loaded = await loadTournamentFromCloud(wsUid, chosen.id);
+          loadedCloudKeys.add(chosenKey);
+
+          const chosenMirror = loadLocalBackupMirror(wsUid, chosen.id);
+
+          // Apply cloud settings
+          const cfg = loadAppSettings();
+          saveAppSettings({
+            ...cfg,
+            defaultKataMode: scoringTypeToKataMode(loaded.kataScoringType),
+            repechageEnabled: loaded.repechageEnabled,
+          });
+          if (typeof loaded.state.ageCutoffDate === 'string') {
+            const tCfg = loadTatamiConfig();
+            if ((tCfg.ageCutoffDate ?? '') !== loaded.state.ageCutoffDate) {
+              saveTatamiConfig({ ...tCfg, ageCutoffDate: loaded.state.ageCutoffDate });
+            }
+          }
+
+          // Preserve unsynced local backup edits if they are strictly newer than cloud!
+          if (
+            chosenMirror &&
+            chosenMirror.pendingSync &&
+            chosenMirror.lastUpdated > loaded.lastUpdated
+          ) {
+            lastKnownState = chosenMirror.state;
+            await saveLocalSnapshot(chosenMirror.state, true);
+            emitSyncState({
+              status: 'offline_backup',
+              message: 'Local Backup Only (Sync Pending)',
+              pendingSync: true,
+              hasLoadedFromCloud: true,
+              lastUpdated: chosenMirror.lastUpdated,
+              lastSyncedAt: loaded.lastUpdated || null,
+              errorDetail:
+                'Newer unsynced local edits were preserved. Click "Sync Now" to upload them to MySQL Cloud.',
+            });
+            return {
+              state: chosenMirror.state,
+              pendingSync: true,
+              source: 'device',
+              tournamentId: chosen.id,
+              tournamentName: chosen.name,
+            };
+          }
+
+          const loadedState: TournamentState = {
+            ...loaded.state,
+            initialized: loaded.initialized,
+            lastUpdated: loaded.lastUpdated || Date.now(),
+          };
+          lastKnownState = loadedState;
+          saveLocalBackupMirror(wsUid, chosen.id, loadedState, false, loadedState.lastUpdated);
+          await saveLocalSnapshot(loadedState, false);
+
+          emitSyncState({
+            status: 'saved',
+            message: 'Saved to MySQL Cloud',
+            pendingSync: false,
+            hasLoadedFromCloud: true,
+            lastUpdated: loadedState.lastUpdated ?? Date.now(),
+            lastSyncedAt: Date.now(),
+            errorDetail: null,
+          });
+
+          return {
+            state: loadedState,
+            pendingSync: false,
+            source: 'server',
+            tournamentId: chosen.id,
+            tournamentName: chosen.name,
+          };
+        }
+
+        // Cloud returned zero tournaments for this user: check local mirror/snapshot BEFORE ever seeding defaults!
+        const newKey = cloudKey(wsUid, preferredId);
+        tournamentNameMap.set(
+          newKey,
+          preferredId === 'default' ? 'Main Tournament' : preferredId,
+        );
+        loadedCloudKeys.add(newKey);
+
+        if (mirror) {
+          lastKnownState = mirror.state;
+          emitSyncState({
+            status: 'offline_backup',
+            message: 'Local Backup Only (Sync Pending)',
+            pendingSync: true,
+            hasLoadedFromCloud: true,
+            lastUpdated: mirror.lastUpdated,
+            errorDetail: null,
+          });
+          return {
+            state: mirror.state,
+            pendingSync: true,
+            source: 'device',
+            tournamentId: preferredId,
+            tournamentName: resolveTournamentName(wsUid, preferredId),
+          };
+        }
+
+        if (localSnap && localSnap.state.initialized) {
+          lastKnownState = localSnap.state;
+          saveLocalBackupMirror(wsUid, preferredId, localSnap.state, true, localSnap.updatedAt);
+          emitSyncState({
+            status: 'offline_backup',
+            message: 'Local Backup Only (Sync Pending)',
+            pendingSync: true,
+            hasLoadedFromCloud: true,
+            lastUpdated: localSnap.updatedAt,
+            errorDetail: null,
+          });
+          return {
+            state: localSnap.state,
+            pendingSync: true,
+            source: 'device',
+            tournamentId: preferredId,
+            tournamentName: resolveTournamentName(wsUid, preferredId),
+          };
+        }
+
+        // Brand-new account with zero cloud docs and zero local backups: seed WKF divisions once and mark initialized: true
+        const seededRaw = loadWkfDivisionsLocal(
+          { kataDivisions: [], kumiteDivisions: [], athletes: [], brackets: [] },
+          false,
+        );
+        const now = Date.now();
+        const seeded: TournamentState = { ...seededRaw, initialized: true, lastUpdated: now };
+        lastKnownState = seeded;
+        saveLocalBackupMirror(wsUid, preferredId, seeded, true, now);
+        await saveLocalSnapshot(seeded, true);
+
+        try {
+          const settings = loadAppSettings();
+          await saveTournamentToCloud(
+            user,
+            preferredId,
+            resolveTournamentName(wsUid, preferredId),
+            seeded,
+            {
+              kataScoringType: kataModeToScoringType(settings.defaultKataMode),
+              repechageEnabled: settings.repechageEnabled,
+            },
+          );
+          saveLocalBackupMirror(wsUid, preferredId, seeded, false, now);
+          await saveLocalSnapshot(seeded, false);
+          emitSyncState({
+            status: 'saved',
+            message: 'Saved to MySQL Cloud',
+            pendingSync: false,
+            hasLoadedFromCloud: true,
+            lastUpdated: now,
+            lastSyncedAt: now,
+            errorDetail: null,
+          });
+          return {
+            state: seeded,
+            pendingSync: false,
+            source: 'server',
+            tournamentId: preferredId,
+            tournamentName: resolveTournamentName(wsUid, preferredId),
+          };
+        } catch (seedErr) {
+          const syncError = formatCloudSyncError(seedErr);
+          console.warn('[KAAI Cloud Sync] Initial cloud save failed (using local backup):', seedErr);
+          emitSyncState({
+            status: 'offline_backup',
+            message: 'Local Backup Only (Sync Pending)',
+            pendingSync: true,
+            hasLoadedFromCloud: true,
+            lastUpdated: now,
+            errorDetail: syncError,
+          });
+          return {
+            state: seeded,
+            pendingSync: true,
+            source: 'device',
+            tournamentId: preferredId,
+            tournamentName: resolveTournamentName(wsUid, preferredId),
+            syncError,
+          };
+        }
+      } catch (cloudError) {
+        const syncError = formatCloudSyncError(cloudError);
+        console.warn('[KAAI Cloud Sync] Failed to load from MySQL Cloud (using local backup):', cloudError);
+
+        // On offline or resource-exhausted quota error, ALWAYS recover from kaai_backup_${uid}_${tournamentId} first!
+        if (mirror) {
+          lastKnownState = mirror.state;
+          await saveLocalSnapshot(mirror.state, mirror.pendingSync);
+          emitSyncState({
+            status: 'offline_backup',
+            message: 'Offline / Local Backup Active — Will Sync When Online',
+            pendingSync: true,
+            hasLoadedFromCloud: false,
+            lastUpdated: mirror.lastUpdated,
+            errorDetail: syncError,
+          });
+          return {
+            state: mirror.state,
+            pendingSync: true,
+            source: 'device',
+            tournamentId: preferredId,
+            tournamentName: resolveTournamentName(wsUid, preferredId),
+            syncError,
+          };
+        }
+
+        if (localSnap) {
+          lastKnownState = localSnap.state;
+          saveLocalBackupMirror(wsUid, preferredId, localSnap.state, true, localSnap.updatedAt);
+          emitSyncState({
+            status: 'offline_backup',
+            message: 'Offline / Local Backup Active — Will Sync When Online',
+            pendingSync: true,
+            hasLoadedFromCloud: false,
+            lastUpdated: localSnap.updatedAt,
+            errorDetail: syncError,
+          });
+          return {
+            state: localSnap.state,
+            pendingSync: true,
+            source: 'device',
+            tournamentId: preferredId,
+            tournamentName: resolveTournamentName(wsUid, preferredId),
+            syncError,
+          };
+        }
+
+        const empty: TournamentState = {
+          kataDivisions: [],
+          kumiteDivisions: [],
+          athletes: [],
+          brackets: [],
+        };
+        lastKnownState = empty;
+        emitSyncState({
+          status: 'offline_backup',
+          message: 'Offline / Local Backup Active — Will Sync When Online',
+          pendingSync: true,
+          hasLoadedFromCloud: false,
+          lastUpdated: null,
+          errorDetail: syncError,
+        });
+        return {
+          state: empty,
+          pendingSync: true,
+          source: 'device',
+          tournamentId: preferredId,
+          tournamentName: resolveTournamentName(wsUid, preferredId),
+          syncError,
+        };
       }
-      const embedded =
-        typeof window !== 'undefined' ? window.__KAAI_INITIAL_STATE__ : undefined;
-      if (embedded) {
-        await saveLocalSnapshot(embedded, false);
-        return { state: embedded, pendingSync: false, source: 'device' };
-      }
-      const seeded = loadWkfDivisionsLocal(
-        { kataDivisions: [], kumiteDivisions: [], athletes: [], brackets: [] },
-        false,
-      );
-      await saveLocalSnapshot(seeded, false);
-      return { state: seeded, pendingSync: false, source: 'device' };
     }
 
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-
-    if (!isOnline) {
-      if (localSnap) {
-        return { state: localSnap.state, pendingSync: localSnap.pendingSync, source: 'device' };
-      }
-      throw new Error('Offline and no cached tournament data found on this device yet.');
+    // No signed-in user: load device snapshot only (never seed if device snapshot already exists)
+    if (localSnap) {
+      lastKnownState = localSnap.state;
+      emitSyncState({
+        status: 'offline_backup',
+        message: 'Local Backup Only (Sync Pending)',
+        pendingSync: true,
+        hasLoadedFromCloud: false,
+        lastUpdated: localSnap.updatedAt,
+        errorDetail: null,
+      });
+      return {
+        state: localSnap.state,
+        pendingSync: true,
+        source: 'device',
+        tournamentId: preferredId,
+        tournamentName: 'Local Tournament',
+      };
     }
+
+    const embedded =
+      typeof window !== 'undefined' ? window.__KAAI_INITIAL_STATE__ : undefined;
+    if (embedded) {
+      lastKnownState = embedded;
+      await saveLocalSnapshot(embedded, false);
+      return {
+        state: embedded,
+        pendingSync: false,
+        source: 'device',
+        tournamentId: preferredId,
+        tournamentName: 'Local Tournament',
+      };
+    }
+
+    const seeded = loadWkfDivisionsLocal(
+      { kataDivisions: [], kumiteDivisions: [], athletes: [], brackets: [] },
+      false,
+    );
+    lastKnownState = seeded;
+    await saveLocalSnapshot(seeded, false);
+    return {
+      state: seeded,
+      pendingSync: false,
+      source: 'device',
+      tournamentId: preferredId,
+      tournamentName: 'Local Tournament',
+    };
+  },
+
+  syncPendingToServer: async (): Promise<{
+    synced: boolean;
+    state?: TournamentState;
+    syncError?: string;
+  }> => {
+    const user = auth.currentUser;
+    const activeId = getActiveCloudTournamentId();
+    if (!user) {
+      return { synced: false, syncError: 'Sign in first to sync with MySQL Cloud.' };
+    }
+    const wsUid = getActiveWorkspaceOwnerUid(user.uid);
+    const mirror = loadLocalBackupMirror(wsUid, activeId);
+    const localSnap = await loadLocalSnapshot();
+    const targetState = mirror?.state ?? lastKnownState ?? localSnap?.state;
+    if (!targetState) {
+      return { synced: false, syncError: 'No local backup data found to sync.' };
+    }
+
+    const tournamentName = resolveTournamentName(wsUid, activeId);
+    const settings = loadAppSettings();
+    const now = Date.now();
+
+    emitSyncState({
+      status: 'saving',
+      message: 'Saving...',
+      pendingSync: true,
+      errorDetail: null,
+    });
 
     try {
-      const serverState = await serverRequest<TournamentState>('/api/state');
-
-      // If this phone has unsynced offline changes OR the same-origin server was restarted empty while
-      // the phone still holds saved athletes/brackets, push the phone's saved state to server.
-      if (
-        localSnap &&
-        (localSnap.pendingSync ||
-          (!getJoinedRemoteServerUrl() &&
-            localSnap.state.athletes.length > 0 &&
-            serverState.athletes.length === 0))
-      ) {
-        const synced = await serverRequest<{ state: TournamentState }>('/api/state/restore', {
-          method: 'POST',
-          body: JSON.stringify(localSnap.state),
-        });
-        await saveLocalSnapshot(synced.state, false);
-        return { state: synced.state, pendingSync: false, source: 'device' };
-      }
-
-      // Sync server's age cut-off date into local tatamiConfig so client-side age helpers agree
-      if (typeof serverState.ageCutoffDate === 'string') {
-        const currentCfg = loadTatamiConfig();
-        if ((currentCfg.ageCutoffDate ?? '') !== serverState.ageCutoffDate) {
-          saveTatamiConfig({ ...currentCfg, ageCutoffDate: serverState.ageCutoffDate });
-        }
-      }
-
-      // If local snapshot already exists with matching data, keep local hydrated & fresh
-      await saveLocalSnapshot(serverState, false);
-      return { state: serverState, pendingSync: false, source: 'server' };
-    } catch (err) {
-      if (localSnap) {
-        return { state: localSnap.state, pendingSync: localSnap.pendingSync, source: 'device' };
-      }
-      throw err;
+      await saveTournamentToCloud(user, activeId, tournamentName, targetState, {
+        kataScoringType: kataModeToScoringType(settings.defaultKataMode),
+        repechageEnabled: settings.repechageEnabled,
+      });
+      loadedCloudKeys.add(cloudKey(wsUid, activeId));
+      const syncedState: TournamentState = {
+        ...targetState,
+        initialized: true,
+        lastUpdated: now,
+      };
+      lastKnownState = syncedState;
+      saveLocalBackupMirror(wsUid, activeId, syncedState, false, now);
+      await saveLocalSnapshot(syncedState, false);
+      emitSyncState({
+        status: 'saved',
+        message: 'Saved to MySQL Cloud',
+        pendingSync: false,
+        hasLoadedFromCloud: true,
+        lastUpdated: now,
+        lastSyncedAt: now,
+        errorDetail: null,
+      });
+      return { synced: true, state: syncedState };
+    } catch (error) {
+      const syncError = formatCloudSyncError(error);
+      console.warn('[KAAI Cloud Sync] Manual Sync Now failed (using local backup):', error);
+      saveLocalBackupMirror(wsUid, activeId, targetState, true, mirror?.lastUpdated ?? now);
+      emitSyncState({
+        status: isQuotaOrNetworkError(error) ? 'offline_backup' : 'error',
+        message: 'Local Backup Only (Sync Pending)',
+        pendingSync: true,
+        errorDetail: syncError,
+      });
+      return { synced: false, state: targetState, syncError };
     }
   },
 
-  syncPendingToServer: async (): Promise<{ synced: boolean; state?: TournamentState }> => {
-    const localSnap = await loadLocalSnapshot();
-    if (!localSnap || !localSnap.pendingSync) return { synced: false };
-    const res = await serverRequest<{ state: TournamentState }>('/api/state/restore', {
-      method: 'POST',
-      body: JSON.stringify(localSnap.state),
+  pullLatestFromCloudIfNewer: async (
+    currentLastUpdated: number,
+  ): Promise<TournamentState | null> => {
+    const user = auth.currentUser;
+    if (!user) return null;
+    const wsUid = getActiveWorkspaceOwnerUid(user.uid);
+    const activeId = getActiveCloudTournamentId();
+    const key = cloudKey(wsUid, activeId);
+    if (!loadedCloudKeys.has(key)) return null;
+
+    const mirrorBefore = loadLocalBackupMirror(wsUid, activeId);
+    if (mirrorBefore?.pendingSync) return null;
+
+    const loaded = await loadTournamentFromCloud(wsUid, activeId);
+    if (!loaded.lastUpdated || loaded.lastUpdated <= currentLastUpdated) {
+      return null;
+    }
+
+    // Re-check after async fetch to avoid overwriting unsynced local edits made mid-flight.
+    const mirrorAfter = loadLocalBackupMirror(wsUid, activeId);
+    if (mirrorAfter?.pendingSync) return null;
+    if (lastKnownState?.lastUpdated && lastKnownState.lastUpdated >= loaded.lastUpdated) {
+      return null;
+    }
+
+    const cfg = loadAppSettings();
+    const nextDefaultKataMode = scoringTypeToKataMode(loaded.kataScoringType);
+    if (
+      cfg.defaultKataMode !== nextDefaultKataMode ||
+      cfg.repechageEnabled !== loaded.repechageEnabled
+    ) {
+      saveAppSettings({
+        ...cfg,
+        defaultKataMode: nextDefaultKataMode,
+        repechageEnabled: loaded.repechageEnabled,
+      });
+    }
+    if (typeof loaded.state.ageCutoffDate === 'string') {
+      const tCfg = loadTatamiConfig();
+      if ((tCfg.ageCutoffDate ?? '') !== loaded.state.ageCutoffDate) {
+        saveTatamiConfig({ ...tCfg, ageCutoffDate: loaded.state.ageCutoffDate });
+      }
+    }
+
+    const loadedState: TournamentState = {
+      ...loaded.state,
+      initialized: loaded.initialized,
+      lastUpdated: loaded.lastUpdated,
+    };
+    lastKnownState = loadedState;
+    saveLocalBackupMirror(wsUid, activeId, loadedState, false, loaded.lastUpdated);
+    await saveLocalSnapshot(loadedState, false);
+    emitSyncState({
+      status: 'saved',
+      message: 'Saved to MySQL Cloud',
+      pendingSync: false,
+      hasLoadedFromCloud: true,
+      lastUpdated: loaded.lastUpdated,
+      lastSyncedAt: loaded.lastUpdated,
+      errorDetail: null,
     });
-    await saveLocalSnapshot(res.state, false);
-    return { synced: true, state: res.state };
+    return loadedState;
   },
 
   restoreState: async (incomingState: TournamentState) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>('/api/state/restore', {
-          method: 'POST',
-          body: JSON.stringify(incomingState),
-        }),
+    runMutation(
       () => ({ state: incomingState }),
+      async ({ user, tournamentId, tournamentName, nextState }) => {
+        const settings = loadAppSettings();
+        await saveTournamentToCloud(user, tournamentId, tournamentName, nextState, {
+          kataScoringType: kataModeToScoringType(settings.defaultKataMode),
+          repechageEnabled: settings.repechageEnabled,
+        });
+        loadedCloudKeys.add(cloudKey(getActiveWorkspaceOwnerUid(user.uid), tournamentId));
+      },
     ),
 
   createDivision: (payload: {
@@ -250,14 +814,20 @@ export const api = {
     minAge: number;
     maxAge: number;
     maxWeight: number;
+    isTeam?: boolean;
+    teamSize?: number;
   }) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>('/api/divisions', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    runMutation(
       (current) => ({ state: createDivisionLocal(current, payload) }),
+      async ({ user, tournamentId, tournamentName, prevState, nextState, lastUpdated }) => {
+        const changed = findAddedOrChangedById(
+          findAllDivisions(prevState),
+          findAllDivisions(nextState),
+        );
+        for (const div of changed) {
+          await saveCloudDivision(user, tournamentId, tournamentName, div, nextState, lastUpdated);
+        }
+      },
     ),
 
   updateDivision: (
@@ -269,121 +839,89 @@ export const api = {
       minAge: number;
       maxAge: number;
       maxWeight: number;
+      isTeam?: boolean;
+      teamSize?: number;
     },
   ) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>(`/api/divisions/${id}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        }),
+    runMutation(
       (current) => ({ state: updateDivisionLocal(current, id, payload) }),
+      async ({ user, tournamentId, tournamentName, prevState, nextState, lastUpdated }) => {
+        const changedDivs = findAddedOrChangedById(
+          findAllDivisions(prevState),
+          findAllDivisions(nextState),
+        );
+        for (const div of changedDivs) {
+          await saveCloudDivision(user, tournamentId, tournamentName, div, nextState, lastUpdated);
+        }
+        const changedAthletes = findAddedOrChangedById(prevState.athletes, nextState.athletes);
+        for (const ath of changedAthletes) {
+          await saveCloudAthlete(user, tournamentId, tournamentName, ath, nextState, lastUpdated);
+        }
+      },
     ),
 
   deleteDivision: (id: string) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>(`/api/divisions/${id}`, {
-          method: 'DELETE',
-        }),
+    runMutation(
       (current) => ({ state: deleteDivisionLocal(current, id) }),
+      async ({ user, tournamentId, tournamentName, prevState, nextState, lastUpdated }) => {
+        await deleteCloudDivision(user, tournamentId, tournamentName, id, nextState, lastUpdated);
+        const changedAthletes = findAddedOrChangedById(prevState.athletes, nextState.athletes);
+        for (const ath of changedAthletes) {
+          await saveCloudAthlete(user, tournamentId, tournamentName, ath, nextState, lastUpdated);
+        }
+      },
     ),
 
   loadWkfDivisions: (replace = false) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>('/api/divisions/load-wkf', {
-          method: 'POST',
-          body: JSON.stringify({ replace }),
-        }),
-      (current) => ({ state: loadWkfDivisionsLocal(current, replace) }),
-    ),
+    runMutation((current) => ({ state: loadWkfDivisionsLocal(current, replace) })),
+
+  loadTeamWkfDivisions: () =>
+    runMutation((current) => ({ state: loadTeamWkfDivisionsLocal(current) })),
 
   clearAllDivisions: () =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>('/api/divisions', {
-          method: 'DELETE',
-        }),
-      (current) => ({ state: clearAllDivisionsLocal(current) }),
-    ),
+    runMutation((current) => ({ state: clearAllDivisionsLocal(current) })),
 
   createAthlete: (payload: BulkAthleteInput) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>('/api/athletes', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
+    runMutation(
       (current) => ({ state: createAthleteLocal(current, payload) }),
+      async ({ user, tournamentId, tournamentName, prevState, nextState, lastUpdated }) => {
+        const changed = findAddedOrChangedById(prevState.athletes, nextState.athletes);
+        for (const ath of changed) {
+          await saveCloudAthlete(user, tournamentId, tournamentName, ath, nextState, lastUpdated);
+        }
+      },
     ),
 
   updateAthlete: (id: string, payload: BulkAthleteInput) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>(`/api/athletes/${id}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        }),
+    runMutation(
       (current) => ({ state: updateAthleteLocal(current, id, payload) }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const ath = nextState.athletes.find((a) => a.id === id);
+        if (ath) {
+          await saveCloudAthlete(user, tournamentId, tournamentName, ath, nextState, lastUpdated);
+        }
+      },
     ),
 
   bulkCreateAthletes: (athletes: BulkAthleteInput[]) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ addedCount: number; state: TournamentState }>('/api/athletes/bulk', {
-          method: 'POST',
-          body: JSON.stringify({ athletes }),
-        }),
-      (current) => bulkCreateAthletesLocal(current, athletes),
-    ),
+    runMutation((current) => bulkCreateAthletesLocal(current, athletes)),
 
   deleteAthlete: (id: string) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>(`/api/athletes/${id}`, {
-          method: 'DELETE',
-        }),
+    runMutation(
       (current) => ({ state: deleteAthleteLocal(current, id) }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        await deleteCloudAthlete(user, tournamentId, tournamentName, id, nextState, lastUpdated);
+      },
     ),
 
   clearAllAthletes: () =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>('/api/athletes', {
-          method: 'DELETE',
-        }),
-      (current) => ({ state: clearAllAthletesLocal(current) }),
-    ),
+    runMutation((current) => ({ state: clearAllAthletesLocal(current) })),
 
   generateBrackets: () =>
-    withOfflineFallback(
-      () => {
-        const settings = loadAppSettings();
-        return serverRequest<{ bracketCount: number; totalBouts: number; state: TournamentState }>(
-          '/api/brackets/generate',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              defaultKataMode: settings.defaultKataMode,
-              defaultKumiteDurationSec: settings.defaultKumiteDurationSec,
-              defaultKumitePointGap: settings.defaultKumitePointGap,
-              sameDojoSeparationEnabled: settings.sameDojoSeparationEnabled,
-            }),
-          },
-        );
-      },
-      (current) => generateBracketsLocal(current),
-    ),
+    runMutation((current) => generateBracketsLocal(current)),
 
   clearBrackets: () =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>('/api/brackets', {
-          method: 'DELETE',
-        }),
-      (current) => ({ state: clearBracketsLocal(current) }),
-    ),
+    runMutation((current) => ({ state: clearBracketsLocal(current) })),
 
   updateBoutState: (
     boutId: string,
@@ -404,49 +942,37 @@ export const api = {
       status?: BoutStatus;
       timeline?: BoutTimelineEntry[];
       officialSignOff?: BoutSignOff | null;
+      teamSeries?: TeamKumiteSeries | null;
     },
   ) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ ok: boolean; state: TournamentState }>(`/api/bouts/${boutId}/state`, {
-          method: 'PATCH',
-          body: JSON.stringify(patch),
-        }),
+    runMutation(
       (current) => ({ ok: true, state: updateBoutStateLocal(current, boutId, patch) }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = findBracketByBoutId(nextState, boutId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 
   aiMapSpreadsheetColumns: async (
-    headers: string[],
-    sampleRows: Array<Record<string, unknown>>,
-  ): Promise<Record<'name' | 'dob' | 'weight' | 'gender' | 'dojo' | 'discipline', string | null> | null> => {
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (!isOnline || !hasActiveBackendServer()) return null;
-    try {
-      const res = await serverRequest<{
-        mapping: Record<'name' | 'dob' | 'weight' | 'gender' | 'dojo' | 'discipline', string | null>;
-      }>('/api/ai/map-columns', {
-        method: 'POST',
-        body: JSON.stringify({ headers, sampleRows }),
-      });
-      return res.mapping ?? null;
-    } catch {
-      return null;
-    }
+    _headers: string[],
+    _sampleRows: Array<Record<string, unknown>>,
+  ): Promise<
+    Record<'name' | 'dob' | 'weight' | 'gender' | 'dojo' | 'discipline', string | null> | null
+  > => {
+    return null;
   },
 
   declareBoutWinner: (boutId: string, winnerColor: BoutSide, reason: string) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{
-          ok: boolean;
-          championName?: string;
-          divisionName?: string;
-          state: TournamentState;
-        }>(`/api/bouts/${boutId}/winner`, {
-          method: 'POST',
-          body: JSON.stringify({ winnerColor, reason }),
-        }),
+    runMutation(
       (current) => declareBoutWinnerLocal(current, boutId, winnerColor, reason),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = findBracketByBoutId(nextState, boutId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 
   saveKataScores: (
@@ -461,57 +987,29 @@ export const api = {
       winReason?: string;
     },
   ) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{
-          ok: boolean;
-          championName?: string;
-          divisionName?: string;
-          state: TournamentState;
-        }>(`/api/bouts/${boutId}/kata-score`, {
-          method: 'POST',
-          body: JSON.stringify({
-            akaScores,
-            aoScores,
-            tieBreakRound: options?.tieBreakRound,
-            hanteiWinner: options?.hanteiWinner,
-            judgingSystem: options?.judgingSystem,
-            flagScores: options?.flagScores,
-            winReason: options?.winReason,
-          }),
-        }),
+    runMutation(
       (current) => saveKataScoresLocal(current, boutId, akaScores, aoScores, options),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = findBracketByBoutId(nextState, boutId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 
   resetBout: (boutId: string) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ state: TournamentState }>(`/api/bouts/${boutId}/reset`, {
-          method: 'POST',
-        }),
+    runMutation(
       (current) => ({ state: resetBoutLocal(current, boutId) }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = findBracketByBoutId(nextState, boutId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 
   getSecurityStatus: async (): Promise<SecurityStatus> => {
-    const localStatus = getLocalSecurityStatus();
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && hasActiveBackendServer()) {
-      try {
-        const serverStatus = await serverRequest<SecurityStatus>('/api/security/status');
-        if (
-          !serverStatus.tatamiManagerConfigured &&
-          !serverStatus.officialConfigured &&
-          localStatus.tatamiManagerConfigured &&
-          localStatus.officialConfigured
-        ) {
-          return localStatus;
-        }
-        return serverStatus;
-      } catch {
-        // fallback below
-      }
-    }
-    return localStatus;
+    return getLocalSecurityStatus();
   },
 
   saveSecurityPasswords: async (payload: {
@@ -522,37 +1020,6 @@ export const api = {
     recoveryQuestion?: string;
     recoveryAnswer?: string;
   }): Promise<SecurityStatus & { recoveryCode?: string }> => {
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnline && hasActiveBackendServer()) {
-      try {
-        const res = await serverRequest<SecurityStatus & { recoveryCode?: string }>(
-          '/api/security/passwords',
-          {
-            method: 'POST',
-            body: JSON.stringify(payload),
-          },
-        );
-        await syncLocalDualAuthPasswords({
-          newTatamiManagerPassword: payload.newTatamiManagerPassword,
-          newOfficialPassword: payload.newOfficialPassword,
-          recoveryQuestion: payload.recoveryQuestion,
-          recoveryAnswer: payload.recoveryAnswer,
-          recoveryCode: res.recoveryCode,
-        });
-        return res;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (
-          msg &&
-          !msg.includes('status 403') &&
-          !msg.includes('status 502') &&
-          !msg.includes('Failed to fetch') &&
-          !msg.includes('configured yet')
-        ) {
-          throw err;
-        }
-      }
-    }
     return saveLocalSecurityPasswords(payload);
   },
 
@@ -563,109 +1030,38 @@ export const api = {
     recoveryAnswer?: string;
     newTatamiManagerPassword: string;
   }): Promise<SecurityStatus & { recoveryCode?: string }> => {
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    let serverErr: Error | null = null;
-    if (isOnline && hasActiveBackendServer()) {
-      try {
-        const res = await serverRequest<SecurityStatus & { recoveryCode?: string }>(
-          '/api/security/recover-tatami-manager',
-          {
-            method: 'POST',
-            body: JSON.stringify(payload),
-          },
-        );
-        await syncLocalRecoveredTmPassword({
-          newTatamiManagerPassword: payload.newTatamiManagerPassword,
-          officialPassword: payload.officialPassword,
-          recoveryCode: res.recoveryCode,
-        });
-        return res;
-      } catch (err) {
-        serverErr = err instanceof Error ? err : new Error(String(err));
-        const msg = serverErr.message || '';
-        if (
-          !msg.includes('configured yet') &&
-          !msg.includes('status 403') &&
-          !msg.includes('status 502') &&
-          !msg.includes('Failed to fetch')
-        ) {
-          // If server provided a specific credential rejection message, rethrow it
-          throw serverErr;
-        }
-      }
-    }
-
-    try {
-      const localRes = await recoverLocalTatamiManagerPassword(payload);
-      return localRes;
-    } catch (localErr) {
-      if (serverErr && !serverErr.message.includes('status 403')) {
-        throw serverErr;
-      }
-      throw localErr;
-    }
+    return recoverLocalTatamiManagerPassword(payload);
   },
 
   verifyDualPasswords: async (
     tatamiManagerPassword: string,
     officialPassword: string,
   ): Promise<{ ok: boolean }> => {
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    let serverErr: Error | null = null;
-    if (isOnline && hasActiveBackendServer()) {
-      try {
-        return await serverRequest<{ ok: boolean }>('/api/security/verify', {
-          method: 'POST',
-          body: JSON.stringify({ tatamiManagerPassword, officialPassword }),
-        });
-      } catch (err) {
-        serverErr = err instanceof Error ? err : new Error(String(err));
-      }
-    }
-    try {
-      await verifyLocalDualPasswords(tatamiManagerPassword, officialPassword);
-      return { ok: true };
-    } catch (localErr) {
-      if (serverErr && !serverErr.message.includes('status 403')) {
-        throw serverErr;
-      }
-      throw localErr;
-    }
+    await verifyLocalDualPasswords(tatamiManagerPassword, officialPassword);
+    return { ok: true };
   },
 
   manualEditBout: async (boutId: string, payload: ManualBoutEditPayload) => {
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    const hasServer = hasActiveBackendServer();
-    if (isOnline && hasServer) {
-      try {
-        const result = await serverRequest<{ ok: boolean; state: TournamentState }>(
-          `/api/bouts/${boutId}/manual-edit`,
-          {
-            method: 'POST',
-            body: JSON.stringify(payload),
-          },
-        );
-        await saveLocalSnapshot(result.state, false);
-        return result;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (
-          msg &&
-          !msg.includes('status 403') &&
-          !msg.includes('status 502') &&
-          !msg.includes('Failed to fetch')
-        ) {
-          throw err;
-        }
-      }
-    }
-
     await verifyLocalDualPasswords(payload.tatamiManagerPassword, payload.officialPassword);
-    const current = await getBaselineLocalState();
+    const prevState = await getBaselineLocalState();
     const { tatamiManagerPassword: _tm, officialPassword: _off, ...editData } = payload;
-    const nextState = manualEditBoutLocal(current, boutId, editData);
-    await saveLocalSnapshot(nextState, hasServer);
-    return { ok: true, state: nextState, savedOffline: hasServer };
+    const rawNextState = manualEditBoutLocal(prevState, boutId, editData);
+    const persisted = await persistDualLayer(
+      prevState,
+      rawNextState,
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = findBracketByBoutId(nextState, boutId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
+    );
+    return {
+      ok: true,
+      state: persisted.nextState,
+      savedOffline: persisted.savedOffline,
+      ...(persisted.syncError ? { syncError: persisted.syncError } : {}),
+    };
   },
 
   updateBracketPodium: async (
@@ -674,41 +1070,25 @@ export const api = {
     tatamiManagerPassword: string,
     officialPassword: string,
   ) => {
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    const hasServer = hasActiveBackendServer();
-    if (isOnline && hasServer) {
-      try {
-        const result = await serverRequest<{ ok: boolean; state: TournamentState }>(
-          `/api/brackets/${bracketId}/podium`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              podiumOverrides,
-              tatamiManagerPassword,
-              officialPassword,
-            }),
-          },
-        );
-        await saveLocalSnapshot(result.state, false);
-        return result;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (
-          msg &&
-          !msg.includes('status 403') &&
-          !msg.includes('status 502') &&
-          !msg.includes('Failed to fetch')
-        ) {
-          throw err;
-        }
-      }
-    }
-
     await verifyLocalDualPasswords(tatamiManagerPassword, officialPassword);
-    const current = await getBaselineLocalState();
-    const nextState = updateBracketPodiumOverridesLocal(current, bracketId, podiumOverrides);
-    await saveLocalSnapshot(nextState, hasServer);
-    return { ok: true, state: nextState, savedOffline: hasServer };
+    const prevState = await getBaselineLocalState();
+    const rawNextState = updateBracketPodiumOverridesLocal(prevState, bracketId, podiumOverrides);
+    const persisted = await persistDualLayer(
+      prevState,
+      rawNextState,
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = nextState.brackets.find((b) => b.id === bracketId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
+    );
+    return {
+      ok: true,
+      state: persisted.nextState,
+      savedOffline: persisted.savedOffline,
+      ...(persisted.syncError ? { syncError: persisted.syncError } : {}),
+    };
   },
 
   saveKataPoolEntry: (
@@ -721,102 +1101,83 @@ export const api = {
       round2JudgeScores?: Array<number | null>;
     },
   ) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ ok: boolean; state: TournamentState }>(
-          `/api/brackets/${bracketId}/kata-pool`,
-          {
-            method: 'POST',
-            body: JSON.stringify(entry),
-          },
-        ),
+    runMutation(
       (current) => ({
         ok: true,
         state: saveKataPoolEntryLocal(current, bracketId, entry),
       }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = nextState.brackets.find((b) => b.id === bracketId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 
   setAgeCutoffDate: (ageCutoffDate: string) => {
     const clean = (ageCutoffDate ?? '').trim();
     const cfg = loadTatamiConfig();
     saveTatamiConfig({ ...cfg, ageCutoffDate: clean });
-    return withOfflineFallback(
-      () =>
-        serverRequest<{ ok: boolean; ageCutoffDate: string; state: TournamentState }>(
-          '/api/settings/cutoff-date',
-          {
-            method: 'PUT',
-            body: JSON.stringify({ ageCutoffDate: clean }),
-          },
-        ),
-      (current) => ({
-        ok: true,
-        ageCutoffDate: clean,
-        state: setAgeCutoffDateLocal(current, clean),
-      }),
-    );
+    return runMutation((current) => ({
+      ok: true,
+      ageCutoffDate: clean,
+      state: setAgeCutoffDateLocal(current, clean),
+    }));
   },
 
   deleteKataPoolEntry: (bracketId: string, athleteId: string) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ ok: boolean; state: TournamentState }>(
-          `/api/brackets/${bracketId}/kata-pool/${athleteId}`,
-          {
-            method: 'DELETE',
-          },
-        ),
+    runMutation(
       (current) => ({
         ok: true,
         state: deleteKataPoolEntryLocal(current, bracketId, athleteId),
       }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = nextState.brackets.find((b) => b.id === bracketId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 
   setBracketKataMode: (bracketId: string, kataMode: KataJudgingMode) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ ok: boolean; state: TournamentState }>(
-          `/api/brackets/${bracketId}/kata-mode`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ kataMode }),
-          },
-        ),
+    runMutation(
       (current) => ({
         ok: true,
         state: setBracketKataModeLocal(current, bracketId, kataMode),
       }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = nextState.brackets.find((b) => b.id === bracketId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 
   toggleAthleteCheckIn: (athleteId: string, checkedIn: boolean) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ ok: boolean; state: TournamentState }>(
-          `/api/athletes/${athleteId}/check-in`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ checkedIn }),
-          },
-        ),
+    runMutation(
       (current) => ({
         ok: true,
         state: toggleAthleteCheckInLocal(current, athleteId, checkedIn),
       }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const ath = nextState.athletes.find((a) => a.id === athleteId);
+        if (ath) {
+          await saveCloudAthlete(user, tournamentId, tournamentName, ath, nextState, lastUpdated);
+        }
+      },
     ),
 
   setBracketTatami: (bracketId: string, tatami: string | null) =>
-    withOfflineFallback(
-      () =>
-        serverRequest<{ ok: boolean; state: TournamentState }>(
-          `/api/brackets/${bracketId}/tatami`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ tatami }),
-          },
-        ),
+    runMutation(
       (current) => ({
         ok: true,
         state: setBracketTatamiLocal(current, bracketId, tatami),
       }),
+      async ({ user, tournamentId, tournamentName, nextState, lastUpdated }) => {
+        const br = nextState.brackets.find((b) => b.id === bracketId);
+        if (br) {
+          await saveCloudBracket(user, tournamentId, tournamentName, br, nextState, lastUpdated);
+        }
+      },
     ),
 };

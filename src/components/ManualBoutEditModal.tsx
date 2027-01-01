@@ -458,27 +458,27 @@ export function ManualBoutEditModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="manual-bout-edit-title"
-        className="w-full max-w-2xl rounded-xl bg-[#0F1624] border border-slate-800 p-6 shadow-2xl max-h-[92vh] overflow-y-auto scrollbar-thin"
+        className="w-full max-w-2xl rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-6 shadow-[0_24px_60px_rgba(39,37,31,0.16)] max-h-[92vh] overflow-y-auto scrollbar-thin"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
+        <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 id="manual-bout-edit-title" className="text-lg font-bold text-white">
+              <h2 id="manual-bout-edit-title" className="text-lg font-bold text-[#27251F] dark:text-[#F5F2EB]">
                 Manual Bout Edit · Bout #{bout.number}
               </h2>
-              <span className="text-[11px] font-semibold text-blue-300 font-mono-tabular">
+              <span className="text-[11px] font-semibold text-[#4776AD] dark:text-[#75ACE8] font-mono-tabular">
                 {bout.isBye ? 'Convert BYE / Spot Registration' : 'Spot Registration & Flowchart Link'}
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
               {bracket.divisionName} · {bout.isThirdPlace ? '3rd / 4th Place' : `Round ${bout.round}`}
             </p>
           </div>
@@ -486,7 +486,7 @@ export function ManualBoutEditModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1 text-slate-400 hover:text-white rounded"
+            className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] rounded-[8px] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -494,15 +494,15 @@ export function ManualBoutEditModal({
 
         <form onSubmit={handleSave} className="space-y-5 mt-4">
           {bout.isBye && (
-            <div className="p-3 rounded-lg bg-amber-950/35 border border-amber-700/50 text-xs text-amber-200">
+            <div className="p-3 rounded-[10px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/35 text-xs text-[#27251F] dark:text-[#F5F2EB]">
               This slot is currently a Round 1 BYE. Assign an opponent for AO (or click Auto-Fill Empty Slot) and set Outcome to Pending to turn it into a live match.
             </div>
           )}
 
           {/* SPOT REGISTRATION & AUTO-FILL GAPS HELPER */}
-          <div className="p-3 rounded-lg bg-blue-950/35 border border-blue-800/60 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="text-slate-300">
-              <span className="font-bold text-blue-300">Auto-Fill &amp; Spot Helper: </span>
+          <div className="p-3 rounded-[12px] bg-[#4776AD]/8 border border-[#4776AD]/25 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="text-[#716D65] dark:text-[#A8A298]">
+              <span className="font-bold text-[#4776AD] dark:text-[#75ACE8]">Auto-Fill &amp; Spot Helper: </span>
               {bracketMeta.unplacedDivision.length > 0
                 ? `${bracketMeta.unplacedDivision.length} unplaced athlete(s) ready in this division.`
                 : 'Fill open slots or link competitors from another bout in the flowchart.'}
@@ -510,7 +510,7 @@ export function ManualBoutEditModal({
             <button
               type="button"
               onClick={handleAutoFillEmpty}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#4776AD] hover:bg-[#3A6394] text-white font-semibold rounded-[10px] transition-colors whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Auto-Assign Empty Slot
@@ -520,10 +520,10 @@ export function ManualBoutEditModal({
           {/* COMPETITOR ASSIGNMENT + FEEDER FLOWCHART PICKER */}
           <div className="grid sm:grid-cols-2 gap-4 items-start">
             {/* AKA */}
-            <div className="rounded-xl bg-red-950/35 border border-red-900/60 p-4 space-y-2.5">
+            <div className="rounded-[16px] bg-[#C83E35]/6 border border-[#C83E35]/25 p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-red-300">AKA (Red Corner)</span>
-                <span className="text-[10px] text-red-200/70">Competitor 1</span>
+                <span className="text-xs font-bold text-[#C83E35] dark:text-[#F26B61]">AKA (Red Corner)</span>
+                <span className="text-[10px] text-[#716D65] dark:text-[#A8A298]">Competitor 1</span>
               </div>
               <select
                 value={akaId}
@@ -531,7 +531,7 @@ export function ManualBoutEditModal({
                   setAkaId(e.target.value);
                   if (bout.isBye && e.target.value && aoId) setWinnerSide('none');
                 }}
-                className="w-full px-3 py-2 text-xs bg-[#090d16] border border-red-900/70 rounded-lg text-white focus:outline-none focus:border-amber-400"
+                className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#C83E35]/35 rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#C83E35]"
               >
                 {renderCompetitorOptions()}
               </select>
@@ -545,7 +545,7 @@ export function ManualBoutEditModal({
                       if (bout.isBye && aoId) setWinnerSide('none');
                     }
                   }}
-                  className="w-full px-2.5 py-1.5 text-[11px] bg-slate-900/80 border border-slate-700/80 rounded-lg text-slate-300 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-1.5 text-[11px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#716D65] dark:text-[#A8A298] focus:outline-none focus:border-[#B9954D]"
                 >
                   <option value="">Connect from flowchart bout...</option>
                   {bracketMeta.feederLinks.map((l) => (
@@ -558,10 +558,10 @@ export function ManualBoutEditModal({
             </div>
 
             {/* AO */}
-            <div className="rounded-xl bg-blue-950/35 border border-blue-900/60 p-4 space-y-2.5">
+            <div className="rounded-[16px] bg-[#2861CE]/6 border border-[#2861CE]/25 p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-blue-300">AO (Blue Corner)</span>
-                <span className="text-[10px] text-blue-200/70">Competitor 2</span>
+                <span className="text-xs font-bold text-[#2861CE] dark:text-[#6CA2FF]">AO (Blue Corner)</span>
+                <span className="text-[10px] text-[#716D65] dark:text-[#A8A298]">Competitor 2</span>
               </div>
               <select
                 value={aoId}
@@ -571,7 +571,7 @@ export function ManualBoutEditModal({
                     setWinnerSide('none');
                   }
                 }}
-                className="w-full px-3 py-2 text-xs bg-[#090d16] border border-blue-900/70 rounded-lg text-white focus:outline-none focus:border-amber-400"
+                className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#2861CE]/35 rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#2861CE]"
               >
                 {renderCompetitorOptions()}
               </select>
@@ -587,7 +587,7 @@ export function ManualBoutEditModal({
                       }
                     }
                   }}
-                  className="w-full px-2.5 py-1.5 text-[11px] bg-slate-900/80 border border-slate-700/80 rounded-lg text-slate-300 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-1.5 text-[11px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#716D65] dark:text-[#A8A298] focus:outline-none focus:border-[#B9954D]"
                 >
                   <option value="">Connect from flowchart bout...</option>
                   {bracketMeta.feederLinks.map((l) => (
@@ -604,7 +604,7 @@ export function ManualBoutEditModal({
             <button
               type="button"
               onClick={handleSwapSides}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
               Swap AKA &amp; AO Sides
@@ -613,26 +613,26 @@ export function ManualBoutEditModal({
 
           {/* CONNECT PLAYER TO ANOTHER BOUT IN THE FLOWCHART */}
           {bracketMeta.targetBouts.length > 0 && (
-            <div className="rounded-xl bg-[#090d16]/70 border border-slate-800 p-4 space-y-3">
+            <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-                  <GitBranch className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+                <div className="flex items-center gap-2 text-xs font-bold text-[#27251F] dark:text-[#F5F2EB]">
+                  <GitBranch className="w-3.5 h-3.5 text-[#4776AD] dark:text-[#75ACE8]" aria-hidden="true" />
                   Connect Player to Another Flowchart Bout (Optional)
                 </div>
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                   Place directly into a downstream or target match
                 </span>
               </div>
 
               <div className="grid sm:grid-cols-12 gap-2.5">
                 <div className="sm:col-span-3">
-                  <label className="block text-[11px] text-slate-400 mb-1">Player</label>
+                  <label className="block text-[11px] text-[#716D65] dark:text-[#A8A298] mb-1">Player</label>
                   <select
                     value={forwardSourceSide}
                     onChange={(e) =>
                       setForwardSourceSide(e.target.value as 'winner' | 'aka' | 'ao')
                     }
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F1624] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                   >
                     <option value="winner">Bout Winner</option>
                     <option value="aka">AKA Competitor</option>
@@ -641,13 +641,13 @@ export function ManualBoutEditModal({
                 </div>
 
                 <div className="sm:col-span-6">
-                  <label className="block text-[11px] text-slate-400 mb-1">
+                  <label className="block text-[11px] text-[#716D65] dark:text-[#A8A298] mb-1">
                     Destination Bout in Flowchart
                   </label>
                   <select
                     value={forwardTargetBoutId}
                     onChange={(e) => setForwardTargetBoutId(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F1624] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
                   >
                     <option value="">None (only update this bout)</option>
                     {bracketMeta.targetBouts.map((tb) => (
@@ -659,12 +659,12 @@ export function ManualBoutEditModal({
                 </div>
 
                 <div className="sm:col-span-3">
-                  <label className="block text-[11px] text-slate-400 mb-1">Target Slot</label>
+                  <label className="block text-[11px] text-[#716D65] dark:text-[#A8A298] mb-1">Target Slot</label>
                   <select
                     value={forwardTargetSide}
                     disabled={!forwardTargetBoutId}
                     onChange={(e) => setForwardTargetSide(e.target.value as BoutSide)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F1624] border border-slate-700 rounded-lg text-white disabled:opacity-40 focus:outline-none focus:border-blue-500"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-40 focus:outline-none focus:border-[#B9954D]"
                   >
                     <option value="aka">AKA (Red)</option>
                     <option value="ao">AO (Blue)</option>
@@ -677,8 +677,8 @@ export function ManualBoutEditModal({
           {/* DISCIPLINE SPECIFIC SCORE INPUTS */}
           {isKata ? (
             <div className="grid sm:grid-cols-2 gap-4">
-              <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-2">
-                <div className="text-xs font-bold text-red-300">AKA Judge Scores (0.0 - 10.0)</div>
+              <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 space-y-2">
+                <div className="text-xs font-bold text-[#C83E35] dark:text-[#F26B61]">AKA Judge Scores (0.0 - 10.0)</div>
                 <div className="grid grid-cols-5 gap-1.5">
                   {akaKataInputs.map((val, idx) => (
                     <input
@@ -694,17 +694,17 @@ export function ManualBoutEditModal({
                         setAkaKataInputs(next);
                       }}
                       placeholder="J"
-                      className="w-full px-1.5 py-1 text-xs bg-[#090d16] border border-slate-700 rounded text-center text-white font-mono-tabular"
+                      className="w-full px-1.5 py-1 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-center text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular"
                     />
                   ))}
                 </div>
-                <div className="text-right text-xs font-bold text-slate-300">
-                  Trimmed Total: <span className="text-white">{akaKataTotal.toFixed(1)}</span>
+                <div className="text-right text-xs font-bold text-[#716D65] dark:text-[#A8A298]">
+                  Trimmed Total: <span className="text-[#27251F] dark:text-[#F5F2EB]">{akaKataTotal.toFixed(1)}</span>
                 </div>
               </div>
 
-              <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-2">
-                <div className="text-xs font-bold text-blue-300">AO Judge Scores (0.0 - 10.0)</div>
+              <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 space-y-2">
+                <div className="text-xs font-bold text-[#2861CE] dark:text-[#6CA2FF]">AO Judge Scores (0.0 - 10.0)</div>
                 <div className="grid grid-cols-5 gap-1.5">
                   {aoKataInputs.map((val, idx) => (
                     <input
@@ -720,36 +720,36 @@ export function ManualBoutEditModal({
                         setAoKataInputs(next);
                       }}
                       placeholder="J"
-                      className="w-full px-1.5 py-1 text-xs bg-[#090d16] border border-slate-700 rounded text-center text-white font-mono-tabular"
+                      className="w-full px-1.5 py-1 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-center text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular"
                     />
                   ))}
                 </div>
-                <div className="text-right text-xs font-bold text-slate-300">
-                  Trimmed Total: <span className="text-white">{aoKataTotal.toFixed(1)}</span>
+                <div className="text-right text-xs font-bold text-[#716D65] dark:text-[#A8A298]">
+                  Trimmed Total: <span className="text-[#27251F] dark:text-[#F5F2EB]">{aoKataTotal.toFixed(1)}</span>
                 </div>
               </div>
             </div>
           ) : (
             <div className="grid sm:grid-cols-2 gap-4">
-              <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-3">
-                <div className="text-xs font-bold text-red-300">AKA Kumite Stats</div>
+              <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 space-y-3">
+                <div className="text-xs font-bold text-[#C83E35] dark:text-[#F26B61]">AKA Kumite Stats</div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Score Points</label>
+                    <label className="block text-[11px] text-[#716D65] dark:text-[#A8A298] mb-1">Score Points</label>
                     <input
                       type="number"
                       min="0"
                       value={akaScore}
                       onChange={(e) => setAkaScore(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs bg-[#090d16] border border-slate-700 rounded text-white font-mono-tabular"
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Penalties</label>
+                    <label className="block text-[11px] text-[#716D65] dark:text-[#A8A298] mb-1">Penalties</label>
                     <select
                       value={akaPenalties}
                       onChange={(e) => setAkaPenalties(Number(e.target.value))}
-                      className="w-full px-2 py-1 text-xs bg-[#090d16] border border-slate-700 rounded text-white"
+                      className="w-full px-2 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB]"
                     >
                       {PENALTY_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -759,36 +759,36 @@ export function ManualBoutEditModal({
                     </select>
                   </div>
                 </div>
-                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                <label className="flex items-center gap-2 text-xs text-[#27251F] dark:text-[#F5F2EB] cursor-pointer pt-1">
                   <input
                     type="checkbox"
                     checked={akaSenshu}
                     onChange={(e) => setAkaSenshu(e.target.checked)}
-                    className="rounded border-slate-700 bg-[#090d16] text-blue-600 focus:ring-0"
+                    className="rounded border-[#D8D0C2] dark:border-[#302D28] bg-[#FFFFFF] dark:bg-[#161616] text-[#B9954D] dark:text-[#D9B76E] focus:ring-0"
                   />
                   Award Senshu (First Advantage)
                 </label>
               </div>
 
-              <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-3">
-                <div className="text-xs font-bold text-blue-300">AO Kumite Stats</div>
+              <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] p-3 space-y-3">
+                <div className="text-xs font-bold text-[#2861CE] dark:text-[#6CA2FF]">AO Kumite Stats</div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Score Points</label>
+                    <label className="block text-[11px] text-[#716D65] dark:text-[#A8A298] mb-1">Score Points</label>
                     <input
                       type="number"
                       min="0"
                       value={aoScore}
                       onChange={(e) => setAoScore(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs bg-[#090d16] border border-slate-700 rounded text-white font-mono-tabular"
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Penalties</label>
+                    <label className="block text-[11px] text-[#716D65] dark:text-[#A8A298] mb-1">Penalties</label>
                     <select
                       value={aoPenalties}
                       onChange={(e) => setAoPenalties(Number(e.target.value))}
-                      className="w-full px-2 py-1 text-xs bg-[#090d16] border border-slate-700 rounded text-white"
+                      className="w-full px-2 py-1.5 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB]"
                     >
                       {PENALTY_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -798,12 +798,12 @@ export function ManualBoutEditModal({
                     </select>
                   </div>
                 </div>
-                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                <label className="flex items-center gap-2 text-xs text-[#27251F] dark:text-[#F5F2EB] cursor-pointer pt-1">
                   <input
                     type="checkbox"
                     checked={aoSenshu}
                     onChange={(e) => setAoSenshu(e.target.checked)}
-                    className="rounded border-slate-700 bg-[#090d16] text-blue-600 focus:ring-0"
+                    className="rounded border-[#D8D0C2] dark:border-[#302D28] bg-[#FFFFFF] dark:bg-[#161616] text-[#B9954D] dark:text-[#D9B76E] focus:ring-0"
                   />
                   Award Senshu (First Advantage)
                 </label>
@@ -814,13 +814,13 @@ export function ManualBoutEditModal({
           {/* WINNER & REASON */}
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              <label className="block text-xs font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1.5">
                 Match Outcome / Winner
               </label>
               <select
                 value={winnerSide}
                 onChange={(e) => setWinnerSide(e.target.value as BoutSide | 'none')}
-                className="w-full px-3 py-2 text-xs bg-[#090d16] border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+                className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               >
                 <option value="none">Pending (No Winner Yet)</option>
                 <option value="aka">AKA Wins</option>
@@ -828,7 +828,7 @@ export function ManualBoutEditModal({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              <label className="block text-xs font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1.5">
                 Decision Reason
               </label>
               <input
@@ -837,31 +837,31 @@ export function ManualBoutEditModal({
                 disabled={winnerSide === 'none'}
                 onChange={(e) => setWinReason(e.target.value)}
                 placeholder="e.g. Points, Senshu, Hantei, Kiken"
-                className="w-full px-3 py-2 text-xs bg-[#090d16] border border-slate-700 rounded-lg text-slate-100 disabled:opacity-40 focus:outline-none focus:border-blue-500"
+                className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] disabled:opacity-40 focus:outline-none focus:border-[#B9954D]"
               />
             </div>
           </div>
 
           {/* DUAL-AUTHORIZATION GATE WITH SESSION PERSISTENCE */}
-          <div className="rounded-xl bg-[#090d16]/90 border border-amber-500/40 p-4 space-y-3">
+          <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#D8D0C2] dark:border-[#302D28] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#A7833D] dark:text-[#D4AF63]">
                 <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                 Dual-Authorization Required (Anti-Match-Fixing)
               </div>
               <button
                 type="button"
                 onClick={onOpenSecuritySettings}
-                className="text-[11px] font-semibold text-blue-400 hover:text-blue-300"
+                className="text-[11px] font-semibold text-[#4776AD] dark:text-[#75ACE8] hover:underline"
               >
                 Password Settings / Forgot TM?
               </button>
             </div>
 
             {!dualAuthReady ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-950/40 border border-amber-700/60 p-3">
-                <div className="flex items-center gap-2 text-xs text-amber-200">
-                  <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/35 p-3">
+                <div className="flex items-center gap-2 text-xs text-[#27251F] dark:text-[#F5F2EB]">
+                  <ShieldAlert className="w-4 h-4 text-[#C28A35] dark:text-[#E5AC4E] shrink-0" aria-hidden="true" />
                   <span>
                     Set both the Tatami Manager and Official passwords before manual edits can be saved.
                   </span>
@@ -869,14 +869,14 @@ export function ManualBoutEditModal({
                 <button
                   type="button"
                   onClick={onOpenSecuritySettings}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-lg transition-colors whitespace-nowrap"
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[8px] transition-colors whitespace-nowrap"
                 >
                   Configure Passwords
                 </button>
               </div>
             ) : (
               <div className="space-y-2">
-                <div className="text-[11px] text-emerald-300 font-semibold flex items-center gap-1.5">
+                <div className="text-[11px] text-[#32835C] dark:text-[#4BC489] font-semibold flex items-center gap-1.5">
                   <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
                     Bout lock remembers passwords for this app session until closed.
@@ -884,7 +884,7 @@ export function ManualBoutEditModal({
                 </div>
                 <div className="grid sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    <label className="block text-[11px] font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1">
                       Tatami Manager Password
                     </label>
                     <input
@@ -893,11 +893,11 @@ export function ManualBoutEditModal({
                       value={tmPassword}
                       onChange={(e) => setTmPassword(e.target.value)}
                       placeholder="Manager approval"
-                      className="w-full px-3 py-2 text-xs bg-[#0F1624] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-amber-400"
+                      className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    <label className="block text-[11px] font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1">
                       Official Password
                     </label>
                     <input
@@ -906,7 +906,7 @@ export function ManualBoutEditModal({
                       value={offPassword}
                       onChange={(e) => setOffPassword(e.target.value)}
                       placeholder="Official approval"
-                      className="w-full px-3 py-2 text-xs bg-[#0F1624] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-amber-400"
+                      className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
                     />
                   </div>
                 </div>
@@ -915,23 +915,23 @@ export function ManualBoutEditModal({
           </div>
 
           {error && (
-            <div className="text-xs text-red-300 bg-red-950/60 border border-red-800 rounded-lg px-3 py-2">
+            <div className="text-xs text-[#C83E35] dark:text-[#F26B61] bg-[#C83E35]/10 border border-[#C83E35]/30 rounded-[10px] px-3 py-2 font-medium">
               {error}
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-1">
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors"
+              className="px-4 py-2 text-sm font-medium text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving || !dualAuthReady}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] disabled:opacity-50 rounded-[10px] transition-colors"
             >
               {forwardTargetBoutId && <Link2 className="w-3.5 h-3.5" aria-hidden="true" />}
               {saving

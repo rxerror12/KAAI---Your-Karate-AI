@@ -6,20 +6,27 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: '/',
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'assets/kaai-logo-light.jpg',
+          'assets/kaai-emblem-light.jpg',
+          'assets/aistudio/FINAL_LOGO_de98994f.png',
+        ],
         manifest: {
           id: '/',
           name: 'KAAI - Your Karate AI',
           short_name: 'KAAI Karate',
           description:
             'WKF-style karate tournament management platform for divisions, athlete intake, single-elimination brackets, and live digital tatami scoreboards.',
-          theme_color: '#0b0f19',
-          background_color: '#0b0f19',
+          theme_color: '#000000',
+          background_color: '#000000',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -46,8 +53,8 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/kaai-api\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

@@ -105,26 +105,26 @@ export function AppResetConfirmModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="factory-reset-title"
-        className="w-full max-w-lg rounded-xl bg-[#0F1624] border border-rose-900/80 p-6 shadow-2xl"
+        className="w-full max-w-lg rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#C83E35]/35 p-6 shadow-[0_24px_60px_rgba(39,37,31,0.16)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
+        <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/50 flex items-center justify-center shrink-0">
-              <Trash2 className="w-5 h-5 text-rose-400" aria-hidden="true" />
+            <div className="w-10 h-10 rounded-[12px] bg-[#C83E35]/10 border border-[#C83E35]/25 flex items-center justify-center shrink-0">
+              <Trash2 className="w-5 h-5 text-[#C83E35] dark:text-[#F26B61]" aria-hidden="true" />
             </div>
             <div>
-              <h2 id="factory-reset-title" className="text-base font-bold text-white">
+              <h2 id="factory-reset-title" className="text-base font-bold text-[#27251F] dark:text-[#F5F2EB]">
                 Factory Reset &amp; Wipe All App Data
               </h2>
-              <p className="text-xs text-rose-300 mt-0.5">
+              <p className="text-xs text-[#C83E35] dark:text-[#F26B61] mt-0.5">
                 Permanently deletes all athletes, divisions, brackets, scores, and resets custom settings.
               </p>
             </div>
@@ -133,7 +133,7 @@ export function AppResetConfirmModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1 text-slate-400 hover:text-white rounded"
+            className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] rounded-[8px] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -141,9 +141,9 @@ export function AppResetConfirmModal({
 
         <form onSubmit={handleFactoryReset} className="space-y-4 mt-5 text-xs">
           {!dualAuthReady ? (
-            <div className="rounded-lg bg-amber-950/40 border border-amber-700/60 p-4 space-y-3">
-              <div className="flex items-start gap-2.5 text-xs text-amber-200">
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="rounded-[12px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/35 p-4 space-y-3">
+              <div className="flex items-start gap-2.5 text-xs text-[#27251F] dark:text-[#F5F2EB]">
+                <ShieldAlert className="w-4 h-4 text-[#C28A35] dark:text-[#E5AC4E] shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
                   Dual-authorization passwords are not configured yet. Configure both Tatami Manager and Official passwords in Security Settings before performing a factory reset.
                 </span>
@@ -154,17 +154,17 @@ export function AppResetConfirmModal({
                   onClose();
                   onOpenSecuritySettings();
                 }}
-                className="w-full py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-lg transition-colors"
+                className="w-full py-2.5 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors"
               >
                 Open Security Password Setup
               </button>
             </div>
           ) : (
             <>
-              <div className="rounded-lg bg-rose-950/30 border border-rose-900/60 p-3.5 flex items-start gap-3 text-rose-200">
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="rounded-[12px] bg-[#C83E35]/8 border border-[#C83E35]/25 p-3.5 flex items-start gap-3 text-[#716D65] dark:text-[#A8A298]">
+                <AlertTriangle className="w-4 h-4 text-[#C83E35] dark:text-[#F26B61] shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <div className="font-bold text-white">Warning: This action cannot be undone.</div>
+                  <div className="font-bold text-[#C83E35] dark:text-[#F26B61]">Warning: This action cannot be undone.</div>
                   <div>
                     All tournament data, brackets, weigh-in statuses, judge pairings, and custom preferences will be erased.
                   </div>
@@ -173,7 +173,7 @@ export function AppResetConfirmModal({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-medium text-slate-300 mb-1">
+                  <label className="block font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1">
                     Tatami Manager Password
                   </label>
                   <input
@@ -182,11 +182,11 @@ export function AppResetConfirmModal({
                     value={tmPassword}
                     onChange={(e) => setTmPassword(e.target.value)}
                     placeholder="Tatami Manager password"
-                    className="w-full px-3 py-2 bg-[#090d16] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500"
+                    className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#C83E35]"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-300 mb-1">
+                  <label className="block font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1">
                     Official Password
                   </label>
                   <input
@@ -195,18 +195,18 @@ export function AppResetConfirmModal({
                     value={offPassword}
                     onChange={(e) => setOffPassword(e.target.value)}
                     placeholder="Official password"
-                    className="w-full px-3 py-2 bg-[#090d16] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-rose-500"
+                    className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#C83E35]"
                   />
                 </div>
               </div>
 
               <div className="space-y-3 pt-2">
-                <label className="flex items-start gap-2.5 cursor-pointer text-slate-300">
+                <label className="flex items-start gap-2.5 cursor-pointer text-[#716D65] dark:text-[#A8A298]">
                   <input
                     type="checkbox"
                     checked={confirmedCheckbox}
                     onChange={(e) => setConfirmedCheckbox(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-700 bg-slate-950 text-rose-600"
+                    className="mt-0.5 rounded border-[#D8D0C2] dark:border-[#302D28] bg-[#FFFFFF] dark:bg-[#161616] text-[#C83E35] dark:text-[#F26B61] focus:ring-[#C83E35]"
                   />
                   <span>
                     I understand that this action is irreversible and will wipe all tournament data and settings.
@@ -214,8 +214,8 @@ export function AppResetConfirmModal({
                 </label>
 
                 <div>
-                  <label className="block font-medium text-slate-300 mb-1">
-                    Type <span className="font-mono text-rose-400 font-bold">RESET EVERYTHING</span> to confirm:
+                  <label className="block font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1">
+                    Type <span className="font-mono text-[#C83E35] dark:text-[#F26B61] font-bold">RESET EVERYTHING</span> to confirm:
                   </label>
                   <input
                     type="text"
@@ -223,7 +223,7 @@ export function AppResetConfirmModal({
                     value={confirmText}
                     onChange={(e) => setConfirmText(e.target.value)}
                     placeholder="Type RESET EVERYTHING"
-                    className="w-full px-3 py-2 bg-[#090d16] border border-slate-700 rounded-lg text-white font-mono-tabular focus:outline-none focus:border-rose-500"
+                    className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] font-mono-tabular focus:outline-none focus:border-[#C83E35]"
                   />
                 </div>
               </div>
@@ -231,17 +231,17 @@ export function AppResetConfirmModal({
           )}
 
           {error && (
-            <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800 text-rose-200">
+            <div className="p-3 rounded-[10px] bg-[#C83E35]/10 border border-[#C83E35]/30 text-[#C83E35] dark:text-[#F26B61] font-medium">
               {error}
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
             <button
               type="button"
               onClick={onClose}
               disabled={verifying}
-              className="px-4 py-2 font-semibold text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors"
+              className="px-4 py-2 font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
             >
               Cancel
             </button>
@@ -249,7 +249,7 @@ export function AppResetConfirmModal({
               <button
                 type="submit"
                 disabled={verifying}
-                className="inline-flex items-center gap-1.5 px-4 py-2 font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-bold text-white bg-[#C83E35] hover:bg-[#B0342C] disabled:opacity-50 rounded-[10px] transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {verifying ? 'Wiping App Data...' : 'Wipe & Reset Everything'}

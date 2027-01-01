@@ -1,6 +1,6 @@
 export type DivisionDiscipline = 'kata' | 'kumite';
 export type AthleteDiscipline = 'Kata' | 'Kumite' | 'Both';
-export type Gender = 'Male' | 'Female';
+export type Gender = 'Male' | 'Female' | 'Mixed';
 export type BoutSide = 'aka' | 'ao';
 export type BoutStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -12,6 +12,8 @@ export interface Division {
   minAge: number;
   maxAge: number;
   maxWeight: number;
+  isTeam?: boolean;
+  teamSize?: number;
   createdAt: string;
 }
 
@@ -27,6 +29,10 @@ export interface Athlete {
   kumiteDivision: string;
   checkedIn?: boolean;
   checkedInAt?: string | null;
+  district?: string;
+  state?: string;
+  isTeam?: boolean;
+  teamMembers?: string[];
   createdAt: string;
 }
 
@@ -35,6 +41,8 @@ export interface BoutCompetitor {
   name: string;
   dojo: string;
   isBye?: boolean;
+  isTeam?: boolean;
+  teamMembers?: string[];
 }
 
 export interface KataSideScore {
@@ -57,6 +65,26 @@ export interface BoutSignOff {
   role: string;
   signatureDataUrl?: string;
   signedAt: string;
+}
+
+export interface TeamSeriesSubBout {
+  index: number;
+  akaFighter?: string;
+  aoFighter?: string;
+  akaScore: number;
+  aoScore: number;
+  winnerSide: BoutSide | 'draw' | null;
+  reason?: string;
+}
+
+export interface TeamKumiteSeries {
+  bestOf: 3 | 5;
+  akaTeamWins: number;
+  aoTeamWins: number;
+  currentBoutIndex: number;
+  akaActiveFighter?: string;
+  aoActiveFighter?: string;
+  subBouts: TeamSeriesSubBout[];
 }
 
 export interface Bout {
@@ -91,6 +119,11 @@ export interface Bout {
   };
   timeline?: BoutTimelineEntry[];
   officialSignOff?: BoutSignOff | null;
+  pool?: 'A' | 'B';
+  isRepechage?: boolean;
+  repechageSide?: 'A' | 'B';
+  isRepechageBronze?: boolean;
+  teamSeries?: TeamKumiteSeries | null;
 }
 
 export type KataJudgingMode = 'pool' | 'points' | 'flags';
@@ -124,9 +157,57 @@ export interface Bracket {
   podiumOverrides?: PodiumSlots;
   kataPoolScores?: Record<string, KataPoolScoreEntry>;
   kataMode?: KataJudgingMode;
+  repechageEnabled?: boolean;
   tatami?: string | null;
+  isTeam?: boolean;
+  teamSize?: number;
   rounds: Bout[][];
+  repechageA?: Bout[];
+  repechageB?: Bout[];
   createdAt: string;
+}
+
+export type SyncStatus =
+  | 'loading'
+  | 'saving'
+  | 'saved'
+  | 'offline_backup'
+  | 'error';
+
+export interface SyncStateInfo {
+  status: SyncStatus;
+  message: string;
+  pendingSync: boolean;
+  hasLoadedFromCloud: boolean;
+  lastUpdated: number | null;
+  lastSyncedAt: number | null;
+  errorDetail?: string | null;
+}
+
+export type StaffRole = 'referee' | 'volunteer';
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  role: StaffRole;
+  designation?: string;
+  dojo?: string;
+  phone?: string;
+  email?: string;
+  assignedMat?: string;
+  licenseId?: string;
+  createdAt: string;
+}
+
+export interface BulkStaffInput {
+  name: string;
+  role: StaffRole;
+  designation?: string;
+  dojo?: string;
+  phone?: string;
+  email?: string;
+  assignedMat?: string;
+  licenseId?: string;
 }
 
 export interface TournamentState {
@@ -134,7 +215,13 @@ export interface TournamentState {
   kumiteDivisions: Division[];
   athletes: Athlete[];
   brackets: Bracket[];
+  staff?: StaffMember[];
   ageCutoffDate?: string;
+  repechageEnabled?: boolean;
+  frozen?: boolean;
+  frozenAt?: string | null;
+  initialized?: boolean;
+  lastUpdated?: number;
 }
 
 export interface BulkAthleteInput {
@@ -144,6 +231,8 @@ export interface BulkAthleteInput {
   weight: number;
   dojo: string;
   discipline: AthleteDiscipline;
+  isTeam?: boolean;
+  teamMembers?: string[];
 }
 
 export interface SecurityStatus {
@@ -211,6 +300,7 @@ export interface JudgeConsensusEvent {
   side: BoutSide;
   points: JudgePointValue;
   judgeSlots: JudgeSlot[];
+  breakdown?: Array<{ judgeSlot: JudgeSlot; points: JudgePointValue }>;
   triggeredAt: number;
 }
 

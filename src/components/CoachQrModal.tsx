@@ -12,13 +12,6 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import {
-  fetchLanNetworkInfo,
-  getStoredQrBaseUrl,
-  isLocalLoopbackUrl,
-  type LanNetworkInfo,
-} from '../utils/athleteStats';
-import { getJoinedRemoteServerUrl } from '../utils/serverEndpoint';
 import { getActiveMatNames, loadTatamiConfig } from '../utils/tatamiConfig';
 import {
   getCoachCompanionHref,
@@ -40,7 +33,6 @@ export function CoachQrModal({
 }: CoachQrModalProps) {
   const mats = useMemo(() => getActiveMatNames(loadTatamiConfig()), [open]);
   const [selectedMat, setSelectedMat] = useState<string>(defaultTatami || 'all');
-  const [networkInfo, setNetworkInfo] = useState<LanNetworkInfo | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -50,41 +42,25 @@ export function CoachQrModal({
     }
   }, [open, defaultTatami]);
 
-  useEffect(() => {
-    if (!open) return;
-    void fetchLanNetworkInfo().then((info) => {
-      setNetworkInfo(info);
-    });
-  }, [open]);
-
   const effectiveBaseUrl = useMemo(() => {
-    const joinedRemote = getJoinedRemoteServerUrl();
-    if (joinedRemote) return joinedRemote;
-    const stored = getStoredQrBaseUrl();
-    if (networkInfo?.publicUrl && (isLocalLoopbackUrl(stored) || isLocalLoopbackUrl(window.location.origin))) {
-      return networkInfo.publicUrl;
-    }
-    if (isLocalLoopbackUrl(stored) && networkInfo?.recommendedUrl) {
-      return networkInfo.recommendedUrl;
-    }
-    return stored;
-  }, [networkInfo, open]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (typeof window === 'undefined') return '';
+    return window.location.origin + import.meta.env.BASE_URL.replace(/\/$/, '');
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const targetUrl = useMemo(() => {
-    try {
-      const u = new URL(effectiveBaseUrl);
-      u.searchParams.set('coach', '1');
-      if (selectedMat && selectedMat !== 'all') {
-        u.searchParams.set('tatami', selectedMat);
-        u.hash = `coach=1&tatami=${encodeURIComponent(selectedMat)}`;
-      } else {
-        u.searchParams.delete('tatami');
-        u.hash = 'coach=1';
-      }
-      return u.toString();
-    } catch {
-      return getCoachCompanionHref(selectedMat !== 'all' ? selectedMat : undefined);
+    const query = new URLSearchParams();
+    query.set('coach', '1');
+    if (selectedMat && selectedMat !== 'all') {
+      query.set('tatami', selectedMat);
     }
+    const base = effectiveBaseUrl.replace(/\/+$/, '');
+    const hash =
+      selectedMat && selectedMat !== 'all'
+        ? `coach=1&tatami=${encodeURIComponent(selectedMat)}`
+        : 'coach=1';
+    return base
+      ? `${base}/?${query.toString()}#${hash}`
+      : getCoachCompanionHref(selectedMat !== 'all' ? selectedMat : undefined);
   }, [effectiveBaseUrl, selectedMat]);
 
   useEffect(() => {
@@ -203,21 +179,21 @@ export function CoachQrModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="coach-qr-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-[#0B1120] border border-slate-700/80 p-6 space-y-5 shadow-2xl text-center"
+        className="w-full max-w-md rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-6 space-y-5 shadow-[0_24px_60px_rgba(39,37,31,0.16)] text-center"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+        <div className="flex items-center justify-between pb-3 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
           <div className="flex items-center gap-2 text-left">
-            <Smartphone className="w-5 h-5 text-emerald-400" />
+            <Smartphone className="w-5 h-5 text-[#296D4C] dark:text-[#5AD197]" />
             <div>
-              <h3 id="coach-qr-title" className="text-base font-extrabold text-white">
+              <h3 id="coach-qr-title" className="text-base font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                 Coach Ringside QR Connect
               </h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#716D65] dark:text-[#A8A298]">
                 Coaches scan to send VR challenges &amp; mat requests from their phone
               </p>
             </div>
@@ -225,7 +201,7 @@ export function CoachQrModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-white rounded"
+            className="p-1 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] rounded-lg transition-colors"
             aria-label="Close dialog"
           >
             <X className="w-5 h-5" />
@@ -236,16 +212,16 @@ export function CoachQrModal({
         <div className="text-left space-y-1.5">
           <label
             htmlFor="coach-qr-mat-select"
-            className="text-xs font-semibold text-slate-300 flex items-center gap-1.5"
+            className="text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] flex items-center gap-1.5"
           >
-            <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+            <MapPin className="w-3.5 h-3.5 text-[#296D4C] dark:text-[#5AD197]" />
             Target Tatami Mat
           </label>
           <select
             id="coach-qr-mat-select"
             value={selectedMat}
             onChange={(e) => setSelectedMat(e.target.value)}
-            className="w-full px-3 py-2 text-xs font-semibold bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-emerald-500"
+            className="w-full px-3 py-2 text-xs font-semibold bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#32835C]"
           >
             <option value="all">Any Mat (Coach chooses on phone)</option>
             {mats.map((m) => (
@@ -258,41 +234,37 @@ export function CoachQrModal({
 
         {/* QR IMAGE */}
         <div className="flex flex-col items-center gap-2">
-          <div className="p-3 bg-white rounded-2xl border-4 border-emerald-400/70 shadow-lg">
+          <div className="p-3 bg-white rounded-2xl border-2 border-[#32835C]/40 shadow-sm">
             {qrDataUrl ? (
               <img src={qrDataUrl} alt="Coach Ringside QR" className="w-56 h-56 rounded-xl" />
             ) : (
-              <div className="w-56 h-56 flex items-center justify-center text-xs text-slate-400">
+              <div className="w-56 h-56 flex items-center justify-center text-xs text-[#A09A90] dark:text-[#787268]">
                 Generating QR...
               </div>
             )}
           </div>
-          <div className="text-[11px] font-mono-tabular text-slate-400 truncate max-w-full px-2">
-            {networkInfo?.publicUrl && effectiveBaseUrl === networkInfo.publicUrl ? (
-              <span className="text-emerald-400 font-bold mr-1.5">Public Internet ·</span>
-            ) : (
-              <span className="text-amber-400 font-bold mr-1.5">LAN Wi-Fi ·</span>
-            )}
+          <div className="text-[11px] font-mono-tabular text-[#716D65] dark:text-[#A8A298] truncate max-w-full px-2">
+            <span className="text-[#296D4C] dark:text-[#5AD197] font-bold mr-1.5">Cloud Internet ·</span>
             {effectiveBaseUrl}
           </div>
         </div>
 
         {/* CAPABILITIES */}
         <div className="grid grid-cols-3 gap-2 text-center text-xs">
-          <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
-            <Video className="w-4 h-4 text-emerald-400 mx-auto mb-1" />
-            <div className="font-bold text-white text-[11px]">VR Challenge</div>
-            <div className="text-[10px] text-slate-400">Live replay alert</div>
+          <div className="p-2.5 rounded-xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D]">
+            <Video className="w-4 h-4 text-[#296D4C] dark:text-[#5AD197] mx-auto mb-1" />
+            <div className="font-bold text-[#27251F] dark:text-[#F5F2EB] text-[11px]">VR Challenge</div>
+            <div className="text-[10px] text-[#716D65] dark:text-[#A8A298]">Live replay alert</div>
           </div>
-          <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
-            <HeartPulse className="w-4 h-4 text-amber-400 mx-auto mb-1" />
-            <div className="font-bold text-white text-[11px]">3:00 Medical</div>
-            <div className="text-[10px] text-slate-400">Injury clock req</div>
+          <div className="p-2.5 rounded-xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D]">
+            <HeartPulse className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E] mx-auto mb-1" />
+            <div className="font-bold text-[#27251F] dark:text-[#F5F2EB] text-[11px]">3:00 Medical</div>
+            <div className="text-[10px] text-[#716D65] dark:text-[#A8A298]">Injury clock req</div>
           </div>
-          <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
-            <ShieldAlert className="w-4 h-4 text-rose-400 mx-auto mb-1" />
-            <div className="font-bold text-white text-[11px]">Kiken Notice</div>
-            <div className="text-[10px] text-slate-400">Withdrawal / note</div>
+          <div className="p-2.5 rounded-xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D]">
+            <ShieldAlert className="w-4 h-4 text-[#C83E35] dark:text-[#F26B61] mx-auto mb-1" />
+            <div className="font-bold text-[#27251F] dark:text-[#F5F2EB] text-[11px]">Kiken Notice</div>
+            <div className="text-[10px] text-[#716D65] dark:text-[#A8A298]">Withdrawal / note</div>
           </div>
         </div>
 
@@ -304,7 +276,7 @@ export function CoachQrModal({
               openCoachCompanionWindow(selectedMat !== 'all' ? selectedMat : undefined);
               onClose();
             }}
-            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
+            className="flex-1 py-2.5 px-3 rounded-[10px] bg-[#32835C] hover:bg-[#296D4C] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             Launch Coach View
@@ -313,16 +285,16 @@ export function CoachQrModal({
           <button
             type="button"
             onClick={handleCopy}
-            className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
+            className="py-2.5 px-3 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] text-[#27251F] dark:text-[#F5F2EB] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-[#D8D0C2] dark:border-[#302D28]"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            {copied ? <Check className="w-3.5 h-3.5 text-[#32835C] dark:text-[#4BC489]" /> : <Copy className="w-3.5 h-3.5 text-[#716D65] dark:text-[#A8A298]" />}
             {copied ? 'Copied' : 'Copy URL'}
           </button>
 
           <button
             type="button"
             onClick={handlePrintPoster}
-            className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-slate-700"
+            className="py-2.5 px-3 rounded-[10px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] text-[#27251F] dark:text-[#F5F2EB] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-[#D8D0C2] dark:border-[#302D28]"
             title="Print Matside Coach QR Sign"
           >
             <Printer className="w-3.5 h-3.5" />

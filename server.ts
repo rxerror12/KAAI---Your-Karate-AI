@@ -68,6 +68,21 @@ import type {
   TournamentState,
 } from './src/types.ts';
 
+import {
+  AI_LIMITS,
+  buildSafeColumnMapperPayload,
+  buildSafeCommentaryPrompt,
+  createRateLimiter,
+  logEvent,
+  MetricsTracker,
+  type RequestWithId,
+  securityHeadersMiddleware,
+  validateImageDataUrl,
+  verifyOptionalBearerToken,
+  withTimeout,
+} from './server/hardening.ts';
+import { smartMapSpreadsheetColumns } from './src/utils/excelImportMapper.ts';
+
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
@@ -88,16 +103,79 @@ async function startServer() {
     }
   });
 
-  // CORS and Preflight handling for dev server & iframe environments
+  const metrics = new MetricsTracker();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware);
+
+  // Request ID + structured request logging & latency monitoring
+  app.use((req: RequestWithId, res, next) => {
+    const incomingId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].slice(0, 64) : '';
+    const requestId = incomingId || crypto.randomBytes(8).toString('hex');
+    req.requestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
+    const startNs = process.hrtime.bigint();
+    res.on('finish', () => {
+      const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+      metrics.recordRequest(durationMs, res.statusCode);
+      if (req.originalUrl.startsWith('/api/')) {
+        logEvent(res.statusCode >= 500 ? 'error' : 'info', 'http_request', {
+          requestId,
+          method: req.method,
+          path: req.originalUrl.split('?')[0],
+          status: res.statusCode,
+          durationMs: Math.round(durationMs * 100) / 100,
+        });
+      }
+    });
+    next();
+  });
+
+  // Safe CORS handling (allowlists CORS_ALLOWED_ORIGINS when set; avoids blind wildcard on authenticated routes)
+  const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   app.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const origin = req.headers.origin;
+    if (origin) {
+      const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+      const sameOrigin =
+        typeof host === 'string' && host.length > 0 && origin.endsWith(`://${host}`);
+      const isAllowed =
+        configuredOrigins.length > 0
+          ? configuredOrigins.includes(origin) || sameOrigin
+          : sameOrigin || /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(origin);
+      if (isAllowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      }
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Request-Id');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
     }
     next();
   });
+
+  // Sliding-window rate limiting
+  const apiRateLimiter = createRateLimiter(
+    { windowMs: 60_000, max: 240, keyPrefix: 'api' },
+    () => metrics.recordRateLimited(),
+  );
+  const aiRateLimiter = createRateLimiter(
+    { windowMs: 60_000, max: 20, keyPrefix: 'ai' },
+    () => metrics.recordRateLimited(),
+  );
+  const authRateLimiter = createRateLimiter(
+    { windowMs: 60_000, max: 15, keyPrefix: 'auth' },
+    () => metrics.recordRateLimited(),
+  );
+  app.use('/api', apiRateLimiter);
+  app.use('/api/ai', aiRateLimiter);
+  app.use('/api/security', authRateLimiter);
+  app.use('/api/auth', authRateLimiter);
 
   app.use(express.json({ limit: '5mb' }));
 
@@ -370,19 +448,33 @@ async function startServer() {
   app.get('/api/health', (req, res) => {
     const net = buildNetworkPayload(req);
     let stats = { athletes: 0, brackets: 0, divisions: 0 };
+    let dbOk = false;
     try {
       stats = getServerStats();
-    } catch {
-      // ignore
+      dbOk = true;
+    } catch (err) {
+      logEvent('error', 'health_db_check_failed', {
+        requestId: (req as RequestWithId).requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-    res.json({
-      ok: true,
+    const snap = metrics.snapshot();
+    res.status(dbOk ? 200 : 503).json({
+      ok: dbOk,
+      dbOk,
       mode: net.mode,
       publicUrl: net.publicUrl,
       lanUrls: net.lanUrls,
       stats,
+      uptimeSeconds: snap.uptimeSeconds,
+      memoryMb: snap.memoryMb,
+      aiLiveCommentaryEnabled: process.env.ENABLE_AI_LIVE_COMMENTARY === 'true',
       serverTime: Date.now(),
     });
+  });
+
+  app.get('/api/metrics', verifyOptionalBearerToken, (_req, res) => {
+    res.json({ ok: true, ...metrics.snapshot() });
   });
 
   app.get('/api/network-info', (req, res) => {
@@ -1342,6 +1434,9 @@ async function startServer() {
         defaultKumiteDurationSec?: number;
         defaultKumitePointGap?: number;
         sameDojoSeparationEnabled?: boolean;
+        repechageEnabled?: boolean;
+        categoryRepechageOverrides?: Record<string, boolean>;
+        categoryKataModeOverrides?: Record<string, KataJudgingMode>;
       };
       const result = generateBrackets({
         ...body,
@@ -1745,77 +1840,149 @@ async function startServer() {
     }
   });
 
-  // ==================== AI SPREADSHEET COLUMN MAPPER ====================
-  app.post('/api/ai/map-columns', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
-      return res.status(503).json({ error: 'Server Gemini API key is not configured.' });
-    }
+  // ==================== FREE OFFLINE VOSK JAPANESE MODEL CACHE (ZERO AI / ZERO CREDITS) ====================
+  const voskCacheDir = path.join(os.tmpdir(), 'kaai-vosk-models');
+  const voskJaTarPath = path.join(voskCacheDir, 'vosk-model-small-ja-0.22.tar.gz');
+  let voskJaBuildPromise: Promise<string> | null = null;
 
+  const ensureVoskJaTarGz = async (): Promise<string> => {
+    if (fs.existsSync(voskJaTarPath) && fs.statSync(voskJaTarPath).size > 1_000_000) {
+      return voskJaTarPath;
+    }
+    if (voskJaBuildPromise) return voskJaBuildPromise;
+    voskJaBuildPromise = (async () => {
+      fs.mkdirSync(voskCacheDir, { recursive: true });
+      const workDir = path.join(voskCacheDir, `build-${Date.now()}`);
+      const zipPath = path.join(workDir, 'model.zip');
+      const tmpTarPath = path.join(voskCacheDir, `ja-${Date.now()}.tar.gz`);
+      try {
+        fs.mkdirSync(workDir, { recursive: true });
+        const resp = await fetch('https://alphacephei.com/vosk/models/vosk-model-small-ja-0.22.zip');
+        if (!resp.ok) {
+          throw new Error(`Failed to fetch Vosk Japanese model (HTTP ${resp.status}).`);
+        }
+        const buf = Buffer.from(await resp.arrayBuffer());
+        fs.writeFileSync(zipPath, buf);
+        await execFileAsync('unzip', ['-q', zipPath, '-d', workDir]);
+        const extractedDir = path.join(workDir, 'vosk-model-small-ja-0.22');
+        const targetDir = path.join(workDir, 'model');
+        fs.renameSync(extractedDir, targetDir);
+        await execFileAsync('tar', ['-czf', tmpTarPath, '-C', workDir, 'model']);
+        fs.renameSync(tmpTarPath, voskJaTarPath);
+        return voskJaTarPath;
+      } finally {
+        try {
+          fs.rmSync(workDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+        try {
+          if (fs.existsSync(tmpTarPath)) fs.rmSync(tmpTarPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    })();
+    try {
+      return await voskJaBuildPromise;
+    } finally {
+      voskJaBuildPromise = null;
+    }
+  };
+
+  app.get('/api/voice/model/ja.tar.gz', async (_req, res) => {
+    try {
+      const filePath = await ensureVoskJaTarGz();
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.sendFile(filePath);
+    } catch (err) {
+      logEvent('error', 'vosk_ja_model_failed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      res.status(502).json({ error: 'Offline Japanese voice model unavailable.' });
+    }
+  });
+
+  // ==================== AI SPREADSHEET COLUMN MAPPER ====================
+  app.post('/api/ai/map-columns', verifyOptionalBearerToken, async (req: RequestWithId, res) => {
     try {
       const { headers, sampleRows } = (req.body ?? {}) as {
-        headers?: string[];
-        sampleRows?: Array<Record<string, unknown>>;
+        headers?: unknown;
+        sampleRows?: unknown;
       };
 
       if (!Array.isArray(headers) || headers.length === 0) {
         return res.status(400).json({ error: 'Spreadsheet headers are required.' });
       }
 
-      const cleanHeaders = headers.map((h) => String(h)).slice(0, 40);
-      const compactSamples = Array.isArray(sampleRows)
-        ? sampleRows.slice(0, 4).map((row) => {
-            const out: Record<string, string> = {};
-            for (const h of cleanHeaders) {
-              out[h] = String(row?.[h] ?? '').slice(0, 60);
-            }
-            return out;
-          })
-        : [];
+      const safe = buildSafeColumnMapperPayload(headers, sampleRows);
+      if (safe.headers.length === 0) {
+        return res.status(400).json({ error: 'No valid spreadsheet headers provided.' });
+      }
+      if (safe.injectionDetected) {
+        logEvent('warn', 'ai_prompt_injection_detected', {
+          requestId: req.requestId,
+          route: '/api/ai/map-columns',
+        });
+      }
+
+      const buildDeterministicFallback = () => {
+        const mapped = smartMapSpreadsheetColumns(safe.headers, safe.samples);
+        return {
+          name: mapped.mapping.name ?? null,
+          dob: mapped.mapping.dob ?? null,
+          weight: mapped.mapping.weight ?? null,
+          gender: mapped.mapping.gender ?? null,
+          dojo: mapped.mapping.dojo ?? null,
+          discipline: mapped.mapping.discipline ?? null,
+        };
+      };
+
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        metrics.recordAiRequest(true);
+        return res.json({ mapping: buildDeterministicFallback(), source: 'fallback' });
+      }
 
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [
-          'Map the uploaded karate tournament athlete spreadsheet headers to the 6 required canonical fields.',
-          'Canonical fields:',
-          '- name: athlete full name',
-          '- dob: date of birth',
-          '- weight: body weight in kilograms',
-          '- gender: Male or Female',
-          '- dojo: club, dojo, academy, school, team, or organization',
-          '- discipline: Kata, Kumite, or Both',
-          `Available headers: ${JSON.stringify(cleanHeaders)}`,
-          `Sample rows: ${JSON.stringify(compactSamples)}`,
-          'Return the exact matching header string from Available headers for each field, or null if no header corresponds to that field. Never invent headers.',
-        ].join('\n'),
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING, nullable: true },
-              dob: { type: Type.STRING, nullable: true },
-              weight: { type: Type.STRING, nullable: true },
-              gender: { type: Type.STRING, nullable: true },
-              dojo: { type: Type.STRING, nullable: true },
-              discipline: { type: Type.STRING, nullable: true },
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: safe.prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING, nullable: true },
+                dob: { type: Type.STRING, nullable: true },
+                weight: { type: Type.STRING, nullable: true },
+                gender: { type: Type.STRING, nullable: true },
+                dojo: { type: Type.STRING, nullable: true },
+                discipline: { type: Type.STRING, nullable: true },
+              },
+              required: ['name', 'dob', 'weight', 'gender', 'dojo', 'discipline'],
             },
-            required: ['name', 'dob', 'weight', 'gender', 'dojo', 'discipline'],
           },
-        },
-      });
+        }),
+        AI_LIMITS.MODEL_TIMEOUT_MS,
+        'Gemini column mapping',
+      );
 
       const parsed = JSON.parse(response.text || '{}') as Record<string, string | null>;
-      const validHeaderSet = new Set(cleanHeaders);
+      const validHeaderSet = new Set(safe.headers);
       const sanitize = (v: unknown) =>
         typeof v === 'string' && validHeaderSet.has(v) ? v : null;
 
+      metrics.recordAiRequest(false);
       res.json({
+        source: 'gemini',
         mapping: {
           name: sanitize(parsed.name),
           dob: sanitize(parsed.dob),
@@ -1826,25 +1993,62 @@ async function startServer() {
         },
       });
     } catch (err) {
-      console.error('POST /api/ai/map-columns failed:', err);
-      res.status(502).json({ error: 'Gemini column mapping request failed.' });
+      metrics.recordAiRequest(true);
+      logEvent('warn', 'ai_map_columns_fallback', {
+        requestId: req.requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      const body = (req.body ?? {}) as { headers?: unknown; sampleRows?: unknown };
+      const safe = buildSafeColumnMapperPayload(body.headers, body.sampleRows);
+      const mapped = smartMapSpreadsheetColumns(safe.headers, safe.samples);
+      res.json({
+        source: 'fallback',
+        mapping: {
+          name: mapped.mapping.name ?? null,
+          dob: mapped.mapping.dob ?? null,
+          weight: mapped.mapping.weight ?? null,
+          gender: mapped.mapping.gender ?? null,
+          dojo: mapped.mapping.dojo ?? null,
+          discipline: mapped.mapping.discipline ?? null,
+        },
+      });
     }
   });
 
-  app.post('/api/ai/live-commentary', async (req, res) => {
-    try {
-      const apiKey = process.env.GEMINI_API_KEY;
-      const { boutContext, imageBase64 } = req.body ?? {};
+  app.post('/api/ai/live-commentary', verifyOptionalBearerToken, async (req: RequestWithId, res) => {
+    const { boutContext, imageBase64 } = req.body ?? {};
+    const makeFallbackLine = () => {
+      const aka = String(boutContext?.akaName || 'Aka').slice(0, 40);
+      const ao = String(boutContext?.aoName || 'Ao').slice(0, 40);
+      const fallbacks = [
+        `Intense tactical exchange between ${aka} and ${ao}! Sharp distance control on the tatami.`,
+        `Referees closely watching the clash as ${aka} circles for an opening.`,
+        `Fast-paced footwork and feints as the clock ticks down in this critical bout!`,
+        `Explosive technique attempt! Both corner coaches shouting tactical cues from the mat side.`,
+      ];
+      return fallbacks[Math.floor(Math.random() * fallbacks.length)];
+    };
 
-      if (!apiKey) {
-        const fallbacks = [
-          `Intense tactical exchange between ${boutContext?.akaName || 'Aka'} and ${boutContext?.aoName || 'Ao'}! Sharp distance control on the tatami.`,
-          `Referees closely watching the clash as ${boutContext?.akaName || 'Aka'} circles for an opening.`,
-          `Fast-paced footwork and feints as the clock ticks down in this critical bout!`,
-          `Explosive technique attempt! Both corner coaches shouting tactical cues from the mat side.`,
-        ];
-        const randomLine = fallbacks[Math.floor(Math.random() * fallbacks.length)];
-        return res.json({ commentary: randomLine, timestamp: Date.now() });
+    try {
+      const enabledByEnv = process.env.ENABLE_AI_LIVE_COMMENTARY === 'true';
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+      if (!enabledByEnv || !apiKey) {
+        metrics.recordAiRequest(true);
+        return res.json({ commentary: makeFallbackLine(), source: 'fallback', timestamp: Date.now() });
+      }
+
+      const imageCheck = validateImageDataUrl(imageBase64);
+      if (!imageCheck.ok) {
+        return res.status(400).json({ error: imageCheck.reason || 'Invalid image payload.' });
+      }
+
+      const safe = buildSafeCommentaryPrompt(boutContext);
+      if (safe.injectionDetected) {
+        logEvent('warn', 'ai_prompt_injection_detected', {
+          requestId: req.requestId,
+          route: '/api/ai/live-commentary',
+        });
       }
 
       const ai = new GoogleGenAI({
@@ -1852,48 +2056,53 @@ async function startServer() {
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const prompt = `You are an elite, energetic Olympic WKF Karate tournament broadcast commentator.
-Generate a single crisp, exciting, realistic broadcast commentary sentence (max 20 words) for the current live bout.
-Bout details:
-- Division: ${boutContext?.division || 'Championship'}
-- Red corner (AKA): ${boutContext?.akaName || 'Aka'} (${boutContext?.akaScore ?? 0} pts, fouls: ${boutContext?.akaPenalties || 'none'})
-- Blue corner (AO): ${boutContext?.aoName || 'Ao'} (${boutContext?.aoScore ?? 0} pts, fouls: ${boutContext?.aoPenalties || 'none'})
-- Time remaining: ${boutContext?.timeRemaining || 'In progress'}
-- Recent action: ${boutContext?.recentAction || 'High tension tactical exchange on the mat'}
-Respond with ONLY the broadcast commentary sentence, no quotes, no conversational filler.`;
-
       const contents: Array<string | { inlineData: { mimeType: string; data: string } }> = [];
-      if (typeof imageBase64 === 'string' && imageBase64.startsWith('data:image/')) {
-        const commaIdx = imageBase64.indexOf(',');
-        const mimeMatch = imageBase64.slice(0, commaIdx).match(/data:([^;]+);/);
-        const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-        const base64Data = imageBase64.slice(commaIdx + 1);
+      if (imageCheck.mimeType && imageCheck.data) {
         contents.push({
           inlineData: {
-            mimeType,
-            data: base64Data,
+            mimeType: imageCheck.mimeType,
+            data: imageCheck.data,
           },
         });
       }
-      contents.push(prompt);
+      contents.push(safe.prompt);
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents,
-      });
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents,
+        }),
+        AI_LIMITS.MODEL_TIMEOUT_MS,
+        'Gemini live commentary',
+      );
 
-      const text = (response.text || '').trim();
+      const text = (response.text || '').trim().slice(0, 240);
+      metrics.recordAiRequest(false);
       res.json({
-        commentary: text || `High speed tactical exchange between ${boutContext?.akaName || 'Aka'} and ${boutContext?.aoName || 'Ao'}!`,
+        commentary: text || makeFallbackLine(),
+        source: text ? 'gemini' : 'fallback',
         timestamp: Date.now(),
       });
     } catch (err) {
-      console.error('POST /api/ai/live-commentary failed:', err);
+      metrics.recordAiRequest(true);
+      logEvent('warn', 'ai_live_commentary_fallback', {
+        requestId: req.requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
       res.json({
-        commentary: `High intensity action on the mat as both athletes trade strategic techniques!`,
+        commentary: makeFallbackLine(),
+        source: 'fallback',
         timestamp: Date.now(),
       });
     }
+  });
+
+  // Real JSON 404 handler for unknown /api/* routes (must run before Vite/static SPA fallbacks)
+  app.use('/api', (req: RequestWithId, res) => {
+    res.status(404).json({
+      error: `API route not found: ${req.method} ${req.originalUrl.split('?')[0]}`,
+      requestId: req.requestId,
+    });
   });
 
   // Vite middleware in development, static serve in production
@@ -1951,7 +2160,7 @@ export class ErrorOverlay extends HTMLElement {}
       server: {
         middlewareMode: true,
         hmr: disableHmr ? false : { server: httpServer },
-        ws: disableHmr ? false : { server: httpServer },
+        ws: disableHmr ? false : undefined,
       },
       appType: 'spa',
     });
@@ -1961,19 +2170,87 @@ export class ErrorOverlay extends HTMLElement {}
       ? path.resolve(process.env.KAAI_DIST_DIR)
       : path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders: (res, filePath) => {
+            if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (filePath.endsWith('index.html')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else if (filePath.endsWith('robots.txt') || filePath.endsWith('sitemap.xml')) {
+              res.setHeader('Cache-Control', 'public, max-age=3600');
+            }
+          },
+        }),
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
   }
 
+  // Global Express 500 error handler (structured logging, never leaks stack traces in production)
+  app.use(
+    (
+      err: unknown,
+      req: RequestWithId,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      const status =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? ((err as { status: number }).status)
+          : 500;
+      const message = err instanceof Error ? err.message : 'Internal server error.';
+      metrics.recordError({
+        requestId: req.requestId,
+        path: req.originalUrl.split('?')[0],
+        status,
+        message,
+      });
+      logEvent('error', 'unhandled_route_error', {
+        requestId: req.requestId,
+        method: req.method,
+        path: req.originalUrl.split('?')[0],
+        status,
+        error: message,
+      });
+      if (res.headersSent) return;
+      res.status(status).json({
+        error: status >= 500 && isProd ? 'Internal server error.' : message,
+        requestId: req.requestId,
+      });
+    },
+  );
+
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Karate Tournament Manager server listening on http://0.0.0.0:${PORT}`);
+    logEvent('info', 'server_started', { port: PORT, env: isProd ? 'production' : 'development' });
+  });
+
+  const gracefulShutdown = (signal: string) => {
+    logEvent('info', 'server_shutdown_start', { signal });
+    httpServer.close(() => {
+      logEvent('info', 'server_shutdown_complete', { signal });
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => {
+    logEvent('error', 'unhandled_rejection', {
+      reason: reason instanceof Error ? reason.message : String(reason),
+    });
+  });
+  process.on('uncaughtException', (err) => {
+    logEvent('error', 'uncaught_exception', { error: err.message });
   });
 }
 
 startServer().catch((err) => {
-  console.error('Fatal startup error:', err);
+  logEvent('error', 'fatal_startup_error', {
+    error: err instanceof Error ? err.message : String(err),
+  });
   process.exit(1);
 });

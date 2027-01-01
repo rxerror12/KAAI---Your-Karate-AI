@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import type { Athlete, TournamentState } from '../types';
+import type { Athlete, StaffMember, TournamentState } from '../types';
 import {
   buildOfflinePassQrText,
   computeAthleteProfileStats,
@@ -8,6 +8,7 @@ import {
   getAthleteProfileQrUrl,
   getStoredQrBaseUrl,
 } from './athleteStats';
+import { getStaffPassCode } from './staffStorage';
 import { calcAge } from './tournament';
 
 export type IdCardMode = 'designed' | 'template';
@@ -1028,4 +1029,391 @@ export async function downloadIdCardsPdf(
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
   doc.save(`kaai-id-passes-${slug || 'all'}.pdf`);
+}
+
+export async function generateStaffQrDataUrl(
+  staff: StaffMember,
+  tournamentTitle: string,
+): Promise<string> {
+  const passCode = getStaffPassCode(staff);
+  const roleLabel = staff.role === 'referee' ? 'OFFICIAL REFEREE' : 'TOURNAMENT VOLUNTEER';
+  const lines = [
+    tournamentTitle.trim() || 'KAAI CHAMPIONSHIP',
+    `ROLE: ${roleLabel}`,
+    `NAME: ${staff.name}`,
+    `ID: ${passCode}`,
+    staff.designation ? `TITLE: ${staff.designation}` : null,
+    staff.dojo ? `ORG: ${staff.dojo}` : null,
+    staff.assignedMat ? `MAT: ${staff.assignedMat}` : null,
+    staff.phone ? `PHONE: ${staff.phone}` : null,
+  ].filter(Boolean);
+  return await QRCode.toDataURL(lines.join('\n'), {
+    errorCorrectionLevel: 'M',
+    margin: 1,
+    width: 280,
+    color: { dark: '#0F172A', light: '#FFFFFF' },
+  });
+}
+
+function getStaffRolePalette(role: StaffMember['role']): {
+  headerBg: Rgb;
+  accent: Rgb;
+  badgeBg: Rgb;
+  badgeText: Rgb;
+} {
+  if (role === 'referee') {
+    return {
+      headerBg: [15, 23, 42], // Royal Navy
+      accent: [185, 149, 77], // Championship Gold
+      badgeBg: [212, 175, 55],
+      badgeText: [15, 23, 42],
+    };
+  }
+  return {
+    headerBg: [69, 10, 10], // Deep Crimson
+    accent: [200, 62, 53],
+    badgeBg: [251, 191, 36],
+    badgeText: [15, 23, 42],
+  };
+}
+
+export async function downloadStaffIdCardsPdf(
+  staffList: StaffMember[],
+  settings: IdCardSettings,
+  photos: Record<string, string>,
+  fileName?: string,
+): Promise<void> {
+  if (staffList.length === 0) return;
+
+  const isPortraitCard = settings.orientation === 'portrait';
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const cardW = isPortraitCard ? 90 : 92;
+  const cardH = isPortraitCard ? 128 : 62;
+  const cols = 2;
+  const rows = isPortraitCard ? 2 : 4;
+  const perPage = cols * rows;
+  const gapX = 8;
+  const gapY = isPortraitCard ? 12 : 9;
+  const startX = (210 - (cardW * cols + gapX)) / 2;
+  const startY = (297 - (cardH * rows + gapY * (rows - 1))) / 2;
+
+  for (let idx = 0; idx < staffList.length; idx++) {
+    const member = staffList[idx];
+    const slot = idx % perPage;
+    if (idx > 0 && slot === 0) {
+      doc.addPage();
+    }
+
+    const col = slot % cols;
+    const row = Math.floor(slot / cols);
+    const x = startX + col * (cardW + gapX);
+    const y = startY + row * (cardH + gapY);
+
+    const palette = getStaffRolePalette(member.role);
+    const roleLabel = member.role === 'referee' ? 'REFEREE' : 'VOLUNTEER';
+    const passCode = getStaffPassCode(member);
+    const photoUrl = photos[member.id];
+    const qrDataUrl = await generateStaffQrDataUrl(member, settings.tournamentTitle);
+    const activeZones = settings.accessAreas.filter((z) => z.enabled);
+
+    // Light cut guide border
+    doc.setDrawColor(180, 190, 205);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(x, y, cardW, cardH, 3, 3, 'S');
+
+    // Card background
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(x, y, cardW, cardH, 3, 3, 'F');
+
+    if (isPortraitCard) {
+      const headerH = 22.5;
+      doc.setFillColor(...palette.headerBg);
+      doc.roundedRect(x, y, cardW, headerH, 3, 3, 'F');
+      doc.rect(x, y + headerH - 4, cardW, 4, 'F');
+
+      // Lanyard slot
+      doc.setFillColor(226, 232, 240);
+      doc.roundedRect(x + cardW / 2 - 7, y + 2.2, 14, 2.2, 1, 1, 'F');
+
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.text(settings.tournamentTitle.toUpperCase().slice(0, 34), x + cardW / 2, y + 9.5, {
+        align: 'center',
+      });
+      doc.setTextColor(203, 213, 225);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.4);
+      doc.text(
+        `${settings.subtitle} · ${settings.venueDates}`.slice(0, 48),
+        x + cardW / 2,
+        y + 13.8,
+        { align: 'center' },
+      );
+
+      // Role banner strip
+      doc.setFillColor(...palette.badgeBg);
+      doc.roundedRect(x + 11, y + 16.2, cardW - 22, 5.4, 1, 1, 'F');
+      doc.setTextColor(...palette.badgeText);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.6);
+      doc.text(
+        member.role === 'referee' ? 'OFFICIAL REFEREE' : 'TOURNAMENT VOLUNTEER',
+        x + cardW / 2,
+        y + 19.9,
+        { align: 'center' },
+      );
+
+      // Photo Box (left) & QR (right)
+      const topRowY = y + 26;
+      const photoW = 32;
+      const photoH = 38;
+      const photoX = x + 6;
+
+      if (photoUrl) {
+        doc.addImage(photoUrl, 'JPEG', photoX, topRowY, photoW, photoH);
+        doc.setDrawColor(...palette.accent);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(photoX, topRowY, photoW, photoH, 1.5, 1.5, 'S');
+      } else {
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.4);
+        doc.roundedRect(photoX, topRowY, photoW, photoH, 1.5, 1.5, 'FD');
+        doc.setTextColor(148, 163, 184);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(settings.photoMode === 'initials' ? 14 : 6.5);
+        doc.text(
+          settings.photoMode === 'initials' ? member.name.slice(0, 2).toUpperCase() : 'AFFIX PHOTO',
+          photoX + photoW / 2,
+          topRowY + photoH / 2 + 1.5,
+          { align: 'center' },
+        );
+      }
+
+      if (settings.showQrCode) {
+        const qrSize = 35;
+        const qrX = x + cardW - qrSize - 6;
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.35);
+        doc.roundedRect(qrX - 1, topRowY, qrSize + 2, qrSize + 5.5, 1.5, 1.5, 'S');
+        doc.addImage(qrDataUrl, 'PNG', qrX, topRowY + 0.8, qrSize, qrSize);
+        doc.setTextColor(71, 85, 105);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.8);
+        doc.text(`ID · ${passCode}`, qrX + qrSize / 2, topRowY + qrSize + 3.8, {
+          align: 'center',
+        });
+      }
+
+      // Name & Staff Details
+      let infoY = y + 71;
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      const nameLines = doc.splitTextToSize(member.name.toUpperCase(), cardW - 12) as string[];
+      doc.text(nameLines.slice(0, 2), x + cardW / 2, infoY, { align: 'center' });
+      infoY += nameLines.length > 1 ? 10 : 6;
+
+      doc.setTextColor(...palette.accent);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      const desig =
+        member.designation ||
+        (member.role === 'referee' ? 'Official Referee & Judge' : 'Event Operations Crew');
+      doc.text(desig.slice(0, 40), x + cardW / 2, infoY, { align: 'center' });
+      infoY += 5;
+
+      if (member.dojo && settings.showDojo) {
+        doc.setTextColor(71, 85, 105);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.8);
+        doc.text(member.dojo.slice(0, 40), x + cardW / 2, infoY, { align: 'center' });
+        infoY += 4.5;
+      }
+
+      const metaParts = [
+        member.assignedMat ? `Station: ${member.assignedMat}` : null,
+        settings.showPassCode ? passCode : null,
+      ].filter(Boolean);
+      if (metaParts.length > 0) {
+        doc.setTextColor(100, 116, 139);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.text(metaParts.join(' · '), x + cardW / 2, infoY, { align: 'center' });
+        infoY += 4;
+      }
+
+      if (member.phone) {
+        doc.setTextColor(100, 116, 139);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        doc.text(member.phone.slice(0, 32), x + cardW / 2, infoY, { align: 'center' });
+      }
+
+      // Access Zones
+      if (settings.showAccessZones && activeZones.length > 0) {
+        const zoneBoxY = y + 95;
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(x + 5, zoneBoxY, cardW - 10, 12, 1.5, 1.5, 'FD');
+
+        doc.setTextColor(71, 85, 105);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.5);
+        doc.text('AUTHORIZED ACCESS AREAS', x + 7.5, zoneBoxY + 3.5);
+
+        let zx = x + 7.5;
+        activeZones.slice(0, 6).forEach((z) => {
+          const badgeW = Math.min(24, Math.max(11, z.code.length * 2.5 + 6));
+          if (zx + badgeW > x + cardW - 6) return;
+          doc.setFillColor(...hexToRgb(z.color));
+          doc.roundedRect(zx, zoneBoxY + 5.2, badgeW, 5, 1, 1, 'F');
+          doc.setTextColor(255, 255, 255);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.2);
+          doc.text(z.code, zx + badgeW / 2, zoneBoxY + 8.6, { align: 'center' });
+          zx += badgeW + 1.8;
+        });
+      }
+
+      // Signature row
+      if (settings.showSignatureBox && settings.signatories.length > 0) {
+        drawPdfSignatureBlanks(
+          doc,
+          settings.signatories,
+          x + 6,
+          cardW - 12,
+          y + 118,
+          [15, 23, 42],
+        );
+      }
+    } else {
+      // Landscape Pass (92 x 62mm)
+      const headerH = 11.5;
+      doc.setFillColor(...palette.headerBg);
+      doc.roundedRect(x, y, cardW, headerH, 2.5, 2.5, 'F');
+      doc.rect(x, y + headerH - 3, cardW, 3, 'F');
+
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.text(settings.tournamentTitle.toUpperCase().slice(0, 32), x + 3.5, y + 5);
+      doc.setTextColor(203, 213, 225);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.5);
+      doc.text(settings.subtitle.slice(0, 34), x + 3.5, y + 8.8);
+
+      doc.setFillColor(...palette.badgeBg);
+      doc.roundedRect(x + cardW - 23, y + 2.5, 19.5, 5.5, 1, 1, 'F');
+      doc.setTextColor(...palette.badgeText);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.4);
+      doc.text(roleLabel, x + cardW - 13.25, y + 6.2, { align: 'center' });
+
+      // Photo left
+      const photoX = x + 3.5;
+      const photoY = y + 14;
+      const photoW = 20;
+      const photoH = 25;
+      if (photoUrl) {
+        doc.addImage(photoUrl, 'JPEG', photoX, photoY, photoW, photoH);
+      } else {
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(148, 163, 184);
+        doc.roundedRect(photoX, photoY, photoW, photoH, 1.2, 1.2, 'FD');
+        doc.setTextColor(148, 163, 184);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.5);
+        doc.text(
+          settings.photoMode === 'initials' ? member.name.slice(0, 2).toUpperCase() : 'PHOTO',
+          photoX + photoW / 2,
+          photoY + photoH / 2 + 1,
+          { align: 'center' },
+        );
+      }
+
+      // QR right
+      if (settings.showQrCode) {
+        const qrSize = 21;
+        const qrX = x + cardW - qrSize - 3.5;
+        doc.addImage(qrDataUrl, 'PNG', qrX, photoY, qrSize, qrSize);
+        doc.setTextColor(71, 85, 105);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5);
+        doc.text(passCode, qrX + qrSize / 2, photoY + qrSize + 2.8, { align: 'center' });
+      }
+
+      // Center details
+      const infoX = photoX + photoW + 3;
+      const infoW = cardW - photoW - (settings.showQrCode ? 28 : 8) - 4;
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      const nameLines = doc.splitTextToSize(member.name, infoW) as string[];
+      doc.text(nameLines.slice(0, 2), infoX, photoY + 4);
+      let cy = photoY + (nameLines.length > 1 ? 11.5 : 8);
+
+      doc.setTextColor(...palette.accent);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      const desig =
+        member.designation || (member.role === 'referee' ? 'Official Referee' : 'Volunteer Crew');
+      doc.text(desig.slice(0, 28), infoX, cy);
+      cy += 4;
+
+      if (member.dojo && settings.showDojo) {
+        doc.setTextColor(71, 85, 105);
+        doc.setFontSize(6.2);
+        doc.text(member.dojo.slice(0, 28), infoX, cy);
+        cy += 3.8;
+      }
+
+      const subParts = [member.assignedMat, member.phone].filter(Boolean);
+      if (subParts.length > 0) {
+        doc.setTextColor(100, 116, 139);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(5.6);
+        doc.text(subParts.join(' · ').slice(0, 30), infoX, cy);
+      }
+
+      if (settings.showAccessZones && activeZones.length > 0) {
+        let zx = x + 3.5;
+        const zy = y + 43;
+        activeZones.slice(0, 5).forEach((z) => {
+          const bw = Math.min(13, Math.max(8, z.code.length * 2 + 4));
+          doc.setFillColor(...hexToRgb(z.color));
+          doc.roundedRect(zx, zy, bw, 4.2, 0.8, 0.8, 'F');
+          doc.setTextColor(255, 255, 255);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(5.2);
+          doc.text(z.code, zx + bw / 2, zy + 2.9, { align: 'center' });
+          zx += bw + 1.2;
+        });
+      }
+
+      if (settings.showSignatureBox && settings.signatories.length > 0) {
+        drawPdfSignatureBlanks(
+          doc,
+          settings.signatories,
+          x + 3.5,
+          cardW - 7,
+          y + 54,
+          [15, 23, 42],
+        );
+      }
+    }
+  }
+
+  const slug = (fileName || 'staff-passes')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  doc.save(`kaai-staff-id-passes-${slug || 'all'}.pdf`);
 }

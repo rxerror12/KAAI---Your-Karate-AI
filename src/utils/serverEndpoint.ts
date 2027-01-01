@@ -107,9 +107,7 @@ export function setActiveServerUrl(url: string | null): string | null {
 }
 
 export function hasActiveBackendServer(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (getJoinedRemoteServerUrl()) return true;
-  return window.location.protocol !== 'file:';
+  return false;
 }
 
 export function getEffectiveServerOrigin(): string | null {
@@ -232,62 +230,9 @@ export async function pingServer(rawUrl?: string): Promise<ServerPingResult> {
     ? normalizeServerUrl(rawUrl)
     : getEffectiveServerOrigin();
 
-  if (!targetOrigin) {
-    return {
-      online: false,
-      url: rawUrl || '',
-      error: 'Enter a valid server URL (e.g. https://... or http://192.168.1.5:3000).',
-    };
-  }
-
-  const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6500);
-
-  try {
-    const res = await fetch(`${targetOrigin}/api/health`, {
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    const elapsed = Math.round(
-      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - start,
-    );
-    if (!res.ok) {
-      return {
-        online: false,
-        url: targetOrigin,
-        latencyMs: elapsed,
-        error: `Server responded with status ${res.status}`,
-      };
-    }
-    const data = (await res.json()) as ServerHealthPayload;
-    if (!data || !data.ok) {
-      return {
-        online: false,
-        url: targetOrigin,
-        latencyMs: elapsed,
-        error: 'Not a valid KAAI Tournament server.',
-      };
-    }
-    return {
-      online: true,
-      url: targetOrigin,
-      latencyMs: elapsed,
-      mode: data.mode,
-      publicUrl: data.publicUrl,
-      lanUrls: data.lanUrls,
-      stats: data.stats,
-    };
-  } catch (err) {
-    return {
-      online: false,
-      url: targetOrigin,
-      error:
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Connection timed out (server unreachable or blocked).'
-          : 'Could not reach server. Check the address or internet connection.',
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+  return {
+    online: false,
+    url: targetOrigin || rawUrl || '',
+    error: 'This app syncs directly with MySQL Cloud (no Express server required).',
+  };
 }

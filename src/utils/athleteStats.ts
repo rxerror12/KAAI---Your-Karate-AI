@@ -1,10 +1,6 @@
-import type { Athlete, Bout, Bracket, TournamentState } from '../types';
+import type { Athlete, Bout, Bracket, Gender, TournamentState } from '../types';
 import { getBoutRoundLabel } from './arenaSync';
-import {
-  getJoinedRemoteServerUrl,
-  hasActiveBackendServer,
-  resolveApiUrl,
-} from './serverEndpoint';
+import { getJoinedRemoteServerUrl } from './serverEndpoint';
 import {
   calcAge,
   computeBracketPodium,
@@ -66,7 +62,7 @@ export interface AthleteProfileStats {
   name: string;
   dob: string;
   age: number | null;
-  gender: 'Male' | 'Female';
+  gender: Gender;
   weight: number;
   dojo: string;
   discipline: 'Kata' | 'Kumite' | 'Both';
@@ -298,7 +294,7 @@ interface CompactQrPayload {
   n: string;
   db: string;
   ag: number | null;
-  g: 'Male' | 'Female';
+  g: Gender;
   w: number;
   dj: string;
   ds: 'Kata' | 'Kumite' | 'Both';
@@ -381,7 +377,7 @@ export function decodeAthleteSnapshot(encoded: string): AthleteProfileStats | nu
       name: parsed.n,
       dob: parsed.db || '',
       age: parsed.ag ?? null,
-      gender: parsed.g === 'Female' ? 'Female' : 'Male',
+      gender: parsed.g === 'Female' ? 'Female' : parsed.g === 'Mixed' ? 'Mixed' : 'Male',
       weight: Number(parsed.w) || 0,
       dojo: parsed.dj || 'Independent',
       discipline: parsed.ds || 'Kata',
@@ -498,14 +494,7 @@ export function isLocalLoopbackUrl(url: string): boolean {
 }
 
 export async function fetchLanNetworkInfo(): Promise<LanNetworkInfo | null> {
-  if (typeof window === 'undefined' || !hasActiveBackendServer()) return null;
-  try {
-    const res = await fetch(resolveApiUrl('/api/network-info'), { cache: 'no-store' });
-    if (!res.ok) return null;
-    return (await res.json()) as LanNetworkInfo;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export function isAthleteProfileMode(): boolean {

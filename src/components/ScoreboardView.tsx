@@ -22,14 +22,21 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldX,
+  SlidersHorizontal,
   Tablet,
   Trophy,
+  Tv,
   Undo2,
+  Users,
   Video,
   Volume2,
   VolumeX,
   X,
   Zap,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import type {
   Bout,
@@ -41,6 +48,7 @@ import type {
   JudgeHanteiVote,
   JudgePointTap,
   JudgeSlot,
+  TeamKumiteSeries,
 } from '../types';
 import {
   buildArenaSnapshotFromBout,
@@ -53,11 +61,13 @@ import {
 } from '../utils/arenaSync';
 import {
   announceBoutMatchup,
+  isTtsEchoWindowActive,
   playAtoshiBarakuBeep,
   playTimeUpBuzzer,
   playTone,
   playVoiceAckTone,
   playWalkoutStinger,
+  playWkfConsensusYameBeep,
   speakRefereeCommand,
   warmUpAudioContext,
 } from '../utils/audio';
@@ -66,17 +76,43 @@ import {
   resolveCoachRequest,
   subscribeCoachChannel,
 } from '../utils/coachSync';
+import { auth, getActiveCloudTournamentId } from '../lib/firebase';
 import {
-  clearServerJudgeBoutInputs,
-  fetchJudgeState,
-  subscribeJudgeChannel,
+  clearFirestoreJudgeScoresForMat,
+  computeTwoSecondConsensus,
+  type FirestoreJudgeScoreDoc,
+  isJudgeInputActive,
+  JUDGE_INPUT_EXPIRY_MS,
+  judgeDocsToHanteiVotes,
+  judgeDocsToTaps,
+  normalizeMatNumber,
+  publishActiveMatClockTick,
+  publishActiveMatSession,
+  subscribeFirestoreJudgeScores,
 } from '../utils/judgeSync';
+import { recordJudgeAnalyticsEvent } from '../utils/judgeAnalytics';
+import { resolveWorkspaceUid } from '../utils/workspaceRoles';
 import {
   type AppSettings,
   loadAppSettings,
   saveAppSettings,
   subscribeAppSettings,
+  type VoiceEngineMode,
 } from '../utils/appSettings';
+import {
+  isMediaDevicesSupported,
+  type MicMonitorHandle,
+  startMicMonitor,
+} from '../utils/audioDevices';
+import {
+  startVoskVoiceClient,
+  type VoskVoiceClientHandle,
+} from '../utils/voskVoiceClient';
+import {
+  type LocalMicDspHandle,
+  type LocalVoiceCommandId,
+  startLocalMicDspMatcher,
+} from '../utils/localVoiceTrainer';
 import {
   isVoiceRecognitionSupported,
   type KarateVoiceCommand,
@@ -86,6 +122,7 @@ import {
   type VoiceEngineStatus,
   type VoiceListenerHandle,
 } from '../utils/voiceCommands';
+import { VoiceMicSetupPanel } from './VoiceMicSetupPanel';
 import { ArenaDisplayModal } from './ArenaDisplayModal';
 import { BoutTimelineSignOffModal } from './BoutTimelineSignOffModal';
 import {
@@ -111,6 +148,7 @@ type BoutStatePatch = {
   status?: 'pending' | 'in_progress' | 'completed';
   timeline?: BoutTimelineEntry[];
   officialSignOff?: BoutSignOff | null;
+  teamSeries?: TeamKumiteSeries | null;
 };
 
 interface ScoreboardViewProps {
@@ -127,8 +165,10 @@ interface ScoreboardViewProps {
   onResetBout: (boutId: string) => Promise<void>;
   onOpenCoachQr?: (defaultTatami?: string | null) => void;
   onOpenJudgeQr?: (defaultTatami?: string | null) => void;
+  onOpenBroadcastOverlay?: (defaultTatami?: string | null) => void;
   onNotify?: (message: string, type: 'success' | 'error' | 'info') => void;
   suppressGlobalKeys?: boolean;
+  assignedTatami?: string | null;
 }
 
 interface IndexedBout {
@@ -168,8 +208,10 @@ export function ScoreboardView({
   onResetBout,
   onOpenCoachQr,
   onOpenJudgeQr,
+  onOpenBroadcastOverlay,
   onNotify,
   suppressGlobalKeys = false,
+  assignedTatami = null,
 }: ScoreboardViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'pending' | 'completed' | 'all'>('pending');
@@ -177,8 +219,12 @@ export function ScoreboardView({
   const [appSettings, setAppSettings] = useState<AppSettings>(() => loadAppSettings());
 
   const allPlayableOrDone = useMemo<IndexedBout[]>(() => {
+    const targetMat = assignedTatami ? assignedTatami.trim().toLowerCase() : null;
     const list: IndexedBout[] = [];
     for (const br of brackets) {
+      if (targetMat && (br.tatami ?? '').trim().toLowerCase() !== targetMat) {
+        continue;
+      }
       if (br.discipline === 'kata' && (br.kataMode ?? 'pool') === 'pool') {
         continue;
       }
@@ -191,7 +237,7 @@ export function ScoreboardView({
       }
     }
     return list.sort((a, b) => a.bout.number - b.bout.number);
-  }, [brackets]);
+  }, [brackets, assignedTatami]);
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -242,6 +288,9 @@ export function ScoreboardView({
   const [showHanteiModal, setShowHanteiModal] = useState(false);
   const [hanteiVotes, setHanteiVotes] = useState<Array<BoutSide | null>>(Array(5).fill(null));
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [utilityTab, setUtilityTab] = useState<'calls' | 'rules' | 'tts' | 'tools' | null>(null);
+  const [showBoutSidebar, setShowBoutSidebar] = useState(true);
+  const [focusMode, setFocusMode] = useState(false);
   const [kumiteArenaOpen, setKumiteArenaOpen] = useState(false);
   const [kataArenaTarget, setKataArenaTarget] = useState<{
     bout: Bout;
@@ -259,10 +308,18 @@ export function ScoreboardView({
   const [voiceStatus, setVoiceStatus] = useState<VoiceEngineStatus>('idle');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceInterimText, setVoiceInterimText] = useState('');
+  const [voiceLastMatched, setVoiceLastMatched] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micActiveLabel, setMicActiveLabel] = useState('');
+  const [micFellBack, setMicFellBack] = useState(false);
+  const [micSetupOpen, setMicSetupOpen] = useState(false);
+  const [localVadSpeaking, setLocalVadSpeaking] = useState(false);
+  const [trainingCommandId, setTrainingCommandId] = useState<LocalVoiceCommandId | null>(null);
+  const [trainingNotice, setTrainingNotice] = useState<string | null>(null);
   const [lastVoiceEvent, setLastVoiceEvent] = useState<{
     label: string;
     latencyMs: number;
-    source: 'interim' | 'final';
+    source: 'interim' | 'final' | 'local';
     side?: BoutSide;
     at: number;
   } | null>(null);
@@ -275,11 +332,27 @@ export function ScoreboardView({
   const [medicalMenuOpen, setMedicalMenuOpen] = useState(false);
   const [coachRequests, setCoachRequests] = useState<CoachRequest[]>([]);
   const [judgeTaps, setJudgeTaps] = useState<JudgePointTap[]>([]);
+  const [rawJudgeDocs, setRawJudgeDocs] = useState<FirestoreJudgeScoreDoc[]>([]);
+  const [judgeClockMs, setJudgeClockMs] = useState<number>(() => Date.now());
+  const [dismissedJudgeCallKeys, setDismissedJudgeCallKeys] = useState<Set<string>>(() => new Set());
+  const [pendingConsensusProposals, setPendingConsensusProposals] = useState<
+    Array<{
+      key: string;
+      boutId: string | null;
+      side: BoutSide;
+      points: 1 | 2 | 3;
+      callLabel: string;
+      judgeSlots: JudgeSlot[];
+      breakdownText?: string;
+      triggeredAt: number;
+    }>
+  >([]);
   const [judgeHanteiVotes, setJudgeHanteiVotes] = useState<JudgeHanteiVote[]>([]);
   const [judgeConsensusBanner, setJudgeConsensusBanner] = useState<string | null>(null);
   const [judgeWsConnected, setJudgeWsConnected] = useState(false);
   const [boutTimeline, setBoutTimeline] = useState<BoutTimelineEntry[]>([]);
   const [officialSignOff, setOfficialSignOff] = useState<BoutSignOff | null>(null);
+  const [teamSeries, setTeamSeries] = useState<TeamKumiteSeries | null>(null);
   const [timelineModalOpen, setTimelineModalOpen] = useState(false);
   const [manualUpdatingBout, setManualUpdatingBout] = useState(false);
   const [manualUpdatedRecently, setManualUpdatedRecently] = useState(false);
@@ -289,16 +362,32 @@ export function ScoreboardView({
   const seenCoachReqIdsRef = useRef<Set<string>>(new Set());
   const coachHydratedRef = useRef(false);
   const processedConsensusIdsRef = useRef<Set<string>>(new Set());
+  const consumedJudgeInputKeysRef = useRef<Set<string>>(new Set());
+  const lastConsensusClusterRef = useRef<Map<string, number>>(new Map());
+  const judgeSessionFloorMsRef = useRef<number>(0);
   const pausedJudgeTapIdsRef = useRef<Set<string>>(new Set());
   const judgeHydratedRef = useRef(false);
   const judgeTapsHydratedRef = useRef(false);
+  const prevSyncedBoutIdRef = useRef<string | null>(null);
+  const lastCloudMatSyncRef = useRef<{
+    signature: string;
+    remainingSeconds: number;
+    isRunning: boolean;
+    at: number;
+  } | null>(null);
   const timerRunningRef = useRef(timerRunning);
   timerRunningRef.current = timerRunning;
   const ttsEnabledRef = useRef(ttsEnabled);
   ttsEnabledRef.current = ttsEnabled;
-  const handleScoreChangeRef = useRef<(side: BoutSide, delta: number) => Promise<void>>(
-    async () => {},
-  );
+  const twoSecondSyncRuleEnabledRef = useRef(appSettings.twoSecondSyncRuleEnabled);
+  twoSecondSyncRuleEnabledRef.current = appSettings.twoSecondSyncRuleEnabled;
+  const handleScoreChangeRef = useRef<
+    (
+      side: BoutSide,
+      delta: number,
+      meta?: { sourceLabel?: string; judgeSlots?: JudgeSlot[] },
+    ) => Promise<void>
+  >(async () => {});
   const handlePauseTimerRef = useRef<(skipSpeech?: boolean) => Promise<void>>(async () => {});
   const judgeConsensusBannerTimerRef = useRef<number | null>(null);
   const loadedBoutIdRef = useRef<string | null>(null);
@@ -329,6 +418,11 @@ export function ScoreboardView({
   const reviewTimerRef = useRef<number | null>(null);
   const scoreboardKeyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   const voiceListenerRef = useRef<VoiceListenerHandle | null>(null);
+  const voskVoiceRef = useRef<VoskVoiceClientHandle | null>(null);
+  const liveAudioNodesRef = useRef<{ ctx: AudioContext; analyser: AnalyserNode } | null>(null);
+  const micMonitorRef = useRef<MicMonitorHandle | null>(null);
+  const localDspRef = useRef<LocalMicDspHandle | null>(null);
+  const lastVoiceDispatchRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const voiceUndoStackRef = useRef<Array<() => Promise<void> | void>>([]);
   const voiceCommandExecutorRef = useRef<
     (cmd: KarateVoiceCommand, meta: VoiceCommandExecutionMeta) => void
@@ -356,25 +450,10 @@ export function ScoreboardView({
   }, []);
 
   useEffect(() => {
-    if (!appSettings.arenaWalkoutEnabled) {
-      if (walkoutTimerRef.current !== null) {
-        window.clearTimeout(walkoutTimerRef.current);
-        walkoutTimerRef.current = null;
-      }
-      setWalkoutOverlay(null);
-    }
-  }, [appSettings.arenaWalkoutEnabled]);
-
-  useEffect(() => {
     if (!appSettings.videoReplayEnabled) {
-      if (reviewTimerRef.current !== null) {
-        window.clearTimeout(reviewTimerRef.current);
-        reviewTimerRef.current = null;
-      }
       stopReplayCamera();
       setReplayModalOpen(false);
       setReplayReviewSide(null);
-      setActiveReview(null);
     }
   }, [appSettings.videoReplayEnabled, stopReplayCamera]);
 
@@ -473,6 +552,7 @@ export function ScoreboardView({
       boutTimelineRef.current = hydratedTimeline;
       setBoutTimeline(hydratedTimeline);
       setOfficialSignOff(bout.officialSignOff ?? null);
+      setTeamSeries(bout.teamSeries ?? null);
       if (isNewBout) {
         setTimelineModalOpen(false);
       }
@@ -517,6 +597,7 @@ export function ScoreboardView({
     publishLiveArena({
       updatedAt: Date.now(),
       mode: 'kumite',
+      matNumber: normalizeMatNumber(activeEntry.bracket.tatami),
       bout: { ...activeEntry.bout, tieBreakRound },
       divisionName: activeEntry.bracket.divisionName,
       roundLabel: getBoutRoundLabel(activeEntry.bout, activeEntry.bracket.rounds.length),
@@ -651,23 +732,214 @@ export function ScoreboardView({
     };
   }, []);
 
-  // Real-Time 5-Tablet Corner Judge Keypads + 2-Second Sync Rule Arbiter
+  // Sync active Kumite bout to instant local OBS bus (every update) and Firestore activeMatSessions (only on meaningful changes to protect daily quota)
   useEffect(() => {
-    if (!appSettings.judgeKeypadsEnabled) {
+    if (!activeEntry || activeEntry.bracket.discipline !== 'kumite') return;
+    const ownerUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    const tournamentId = getActiveCloudTournamentId();
+
+    const matNum = normalizeMatNumber(activeEntry.bracket.tatami);
+    const nextBoutId = activeEntry.bout.id;
+    const prevBoutId = prevSyncedBoutIdRef.current;
+
+    if (prevBoutId && prevBoutId !== nextBoutId) {
+      judgeSessionFloorMsRef.current = Date.now();
+      setDismissedJudgeCallKeys(new Set());
+      setPendingConsensusProposals([]);
+      setRawJudgeDocs([]);
       setJudgeTaps([]);
       setJudgeHanteiVotes([]);
       setJudgeConsensusBanner(null);
-      setJudgeWsConnected(false);
-      judgeHydratedRef.current = false;
-      judgeTapsHydratedRef.current = false;
       pausedJudgeTapIdsRef.current.clear();
-      return;
+      processedConsensusIdsRef.current.clear();
+      consumedJudgeInputKeysRef.current.clear();
+      lastConsensusClusterRef.current.clear();
+      if (ownerUid && tournamentId) {
+        void clearFirestoreJudgeScoresForMat(ownerUid, tournamentId, matNum);
+      }
+    }
+    prevSyncedBoutIdRef.current = nextBoutId;
+
+    const akaName = activeEntry.bout.aka?.name ?? 'TBD';
+    const aoName = activeEntry.bout.ao?.name ?? 'TBD';
+    const roundLabel = getBoutRoundLabel(activeEntry.bout, activeEntry.bracket.rounds.length);
+    const winnerSide: BoutSide | null = activeEntry.bout.winner
+      ? activeEntry.bout.winner.id && activeEntry.bout.aka?.id && activeEntry.bout.winner.id === activeEntry.bout.aka.id
+        ? 'aka'
+        : activeEntry.bout.winner.id && activeEntry.bout.ao?.id && activeEntry.bout.winner.id === activeEntry.bout.ao.id
+          ? 'ao'
+          : null
+      : null;
+    const signature = JSON.stringify({
+      matNum,
+      nextBoutId,
+      divisionId: activeEntry.bracket.id,
+      akaName,
+      aoName,
+      akaDojo: activeEntry.bout.aka?.dojo ?? '',
+      aoDojo: activeEntry.bout.ao?.dojo ?? '',
+      akaRecord,
+      aoRecord,
+      roundLabel,
+      akaScore,
+      aoScore,
+      akaPenalties,
+      aoPenalties,
+      akaSenshu,
+      aoSenshu,
+      durationSeconds,
+      atoshiBarakuSeconds,
+      pointGap,
+      timerRunning,
+      winnerSide,
+      winnerName: activeEntry.bout.winner?.name ?? '',
+      winReason: activeEntry.bout.winReason ?? '',
+      tieBreakRound,
+      walkout: walkoutOverlay,
+      videoReview: activeReview,
+      twoSecondSyncRuleEnabled: appSettings.twoSecondSyncRuleEnabled,
+    });
+
+    const now = Date.now();
+    const prevCloud = lastCloudMatSyncRef.current;
+    let shouldWriteCloud = Boolean(ownerUid && tournamentId);
+    if (shouldWriteCloud && prevCloud && prevCloud.signature === signature) {
+      if (timerRunning && prevCloud.isRunning) {
+        const expectedSec = prevCloud.remainingSeconds - Math.floor((now - prevCloud.at) / 1000);
+        // Skip cloud writes for ordinary 1-second ticks; refresh every 10s as a heartbeat.
+        if (Math.abs(remainingSeconds - expectedSec) <= 2 && now - prevCloud.at < 10_000) {
+          shouldWriteCloud = false;
+        }
+      } else if (prevCloud.remainingSeconds === remainingSeconds) {
+        shouldWriteCloud = false;
+      }
     }
 
+    if (shouldWriteCloud) {
+      lastCloudMatSyncRef.current = {
+        signature,
+        remainingSeconds,
+        isRunning: timerRunning,
+        at: now,
+      };
+    }
+
+    void publishActiveMatSession(
+      ownerUid,
+      tournamentId,
+      matNum,
+      {
+        discipline: 'kumite',
+        mode: 'kumite',
+        divisionId: activeEntry.bracket.id,
+        divisionName: activeEntry.bracket.divisionName,
+        boutId: nextBoutId,
+        competitorId: null,
+        competitorName: `${akaName} vs ${aoName}`,
+        dojo: '',
+        akaName,
+        aoName,
+        akaDojo: activeEntry.bout.aka?.dojo ?? '',
+        aoDojo: activeEntry.bout.ao?.dojo ?? '',
+        akaRecord,
+        aoRecord,
+        roundLabel,
+        akaScore,
+        aoScore,
+        akaPenalties,
+        aoPenalties,
+        akaSenshu,
+        aoSenshu,
+        remainingSeconds,
+        durationSeconds,
+        clockEndsAt: timerRunning && remainingSeconds > 0 ? now + remainingSeconds * 1000 : null,
+        atoshiBarakuSeconds,
+        pointGap,
+        isRunning: timerRunning,
+        winnerSide,
+        winnerName: activeEntry.bout.winner?.name ?? '',
+        winReason: activeEntry.bout.winReason ?? '',
+        round: tieBreakRound,
+        status: activeEntry.bout.winner ? 'locked' : 'scoring',
+        taleOfTheTape: null,
+        walkout: walkoutOverlay
+          ? {
+              ...walkoutOverlay,
+              tatami: walkoutOverlay.tatami ?? undefined,
+            }
+          : null,
+        videoReview: activeReview,
+        twoSecondSyncRuleEnabled: appSettings.twoSecondSyncRuleEnabled,
+      },
+      { localOnly: !shouldWriteCloud },
+    );
+  }, [
+    activeEntry?.bout.id,
+    activeEntry?.bout.round,
+    activeEntry?.bout.aka?.id,
+    activeEntry?.bout.aka?.name,
+    activeEntry?.bout.aka?.dojo,
+    activeEntry?.bout.ao?.id,
+    activeEntry?.bout.ao?.name,
+    activeEntry?.bout.ao?.dojo,
+    activeEntry?.bout.winner,
+    activeEntry?.bout.winReason,
+    activeEntry?.bracket.id,
+    activeEntry?.bracket.discipline,
+    activeEntry?.bracket.divisionName,
+    activeEntry?.bracket.tatami,
+    activeEntry?.bracket.rounds.length,
+    brackets,
+    akaRecord,
+    aoRecord,
+    walkoutOverlay,
+    activeReview,
+    akaScore,
+    aoScore,
+    akaPenalties,
+    aoPenalties,
+    akaSenshu,
+    aoSenshu,
+    remainingSeconds,
+    durationSeconds,
+    atoshiBarakuSeconds,
+    pointGap,
+    timerRunning,
+    tieBreakRound,
+    appSettings.twoSecondSyncRuleEnabled,
+  ]);
+
+  // Fast 2-second expiry clock so unmatched Kumite judge inputs automatically disappear
+  useEffect(() => {
+    const hasActiveKumite = rawJudgeDocs.some(
+      (d) =>
+        d.discipline === 'kumite' &&
+        d.mode === 'kumite' &&
+        isJudgeInputActive(d.submittedAt, Date.now(), JUDGE_INPUT_EXPIRY_MS),
+    );
+    if (!hasActiveKumite) return;
+    const interval = window.setInterval(() => {
+      setJudgeClockMs(Date.now());
+    }, 150);
+    return () => window.clearInterval(interval);
+  }, [rawJudgeDocs]);
+
+  // Real-Time 5-Tablet Corner Judge Keypads (Strict 2-second expiry & WKF 2-judge auto-score when enabled)
+  useEffect(() => {
     let cancelled = false;
     const activeBoutIdVal = activeEntry?.bout.id ?? null;
-    const activeMat = activeEntry?.bracket.tatami ?? null;
+    const activeMatNum = normalizeMatNumber(activeEntry?.bracket.tatami);
     const isCompletedBout = Boolean(activeEntry?.bout.winner);
+
+    const ownerUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    const tournamentId = getActiveCloudTournamentId();
+    if (!ownerUid || !tournamentId) {
+      setJudgeWsConnected(false);
+      setRawJudgeDocs([]);
+      setJudgeTaps([]);
+      setJudgeHanteiVotes([]);
+      return;
+    }
 
     const showJudgeBanner = (msg: string) => {
       setJudgeConsensusBanner(msg);
@@ -676,169 +948,418 @@ export function ScoreboardView({
       }
       judgeConsensusBannerTimerRef.current = window.setTimeout(() => {
         setJudgeConsensusBanner(null);
-      }, 4200);
+      }, 5200);
     };
 
-    const pauseClockForJudgeSync = (speakYame: boolean) => {
-      if (!timerRunningRef.current || isCompletedBout || resolvingRef.current) return false;
-      timerRunningRef.current = false;
-      setTimerRunning(false);
-      playVoiceAckTone('clock');
-      if (speakYame) {
-        speakRefereeCommand('Yame', ttsEnabledRef.current);
-      }
-      void handlePauseTimerRef.current(true);
-      return true;
-    };
+    const unsub = subscribeFirestoreJudgeScores(
+      ownerUid,
+      tournamentId,
+      (docs) => {
+        if (cancelled) return;
+        const now = Date.now();
+        setJudgeWsConnected(true);
+        setJudgeClockMs(now);
 
-    const checkMultiJudgeVotePause = (taps: JudgePointTap[]) => {
-      if (cancelled) return;
-      if (!judgeTapsHydratedRef.current) {
-        judgeTapsHydratedRef.current = true;
-        taps.forEach((t) => pausedJudgeTapIdsRef.current.add(t.id));
-        return;
-      }
-      if (!appSettings.twoSecondSyncRuleEnabled || !activeBoutIdVal || isCompletedBout) return;
+        const matDocs = docs.filter((d) => normalizeMatNumber(d.matNumber) === activeMatNum);
 
-      const now = Date.now();
-      const recentRelevant = taps
-        .filter(
-          (t) =>
-            now - t.createdAt <= 5000 &&
-            (!t.boutId || t.boutId === activeBoutIdVal) &&
-            (!activeMat || !t.tatami || t.tatami === activeMat),
-        )
-        .sort((a, b) => b.createdAt - a.createdAt);
-
-      if (recentRelevant.length < 2) return;
-      const latestAt = recentRelevant[0].createdAt;
-      const windowTaps = recentRelevant.filter((t) => latestAt - t.createdAt <= 2000);
-      const distinctSlots = Array.from(new Set<JudgeSlot>(windowTaps.map((t) => t.judgeSlot))).sort(
-        (a, b) => a - b,
-      );
-      const hasUnseenTap = windowTaps.some((t) => !pausedJudgeTapIdsRef.current.has(t.id));
-
-      if (distinctSlots.length >= 2 && hasUnseenTap) {
-        windowTaps.forEach((t) => pausedJudgeTapIdsRef.current.add(t.id));
-        if (pauseClockForJudgeSync(true)) {
-          showJudgeBanner(
-            `2+ Judges Voted (J${distinctSlots.join(' + J')}) — Match Clock Paused (Yame)`,
-          );
-        }
-      }
-    };
-
-    const processConsensusList = (
-      list: Array<{
-        id: string;
-        tatami: string;
-        boutId: string | null;
-        side: BoutSide;
-        points: 1 | 2 | 3;
-        judgeSlots: JudgeSlot[];
-        triggeredAt: number;
-      }>,
-      tapsSnapshot?: JudgePointTap[],
-    ) => {
-      if (cancelled) return;
-      if (!judgeHydratedRef.current) {
-        judgeHydratedRef.current = true;
-        list.forEach((c) => processedConsensusIdsRef.current.add(c.id));
-        return;
-      }
-
-      for (const c of list) {
-        if (processedConsensusIdsRef.current.has(c.id)) continue;
-        processedConsensusIdsRef.current.add(c.id);
-
-        if (Date.now() - c.triggeredAt > 10000) continue;
-        if (!appSettings.twoSecondSyncRuleEnabled) continue;
-        if (!activeBoutIdVal || isCompletedBout) continue;
-        if (c.boutId && c.boutId !== activeBoutIdVal) continue;
-        if (activeMat && c.tatami && activeMat !== c.tatami) continue;
-
-        if (tapsSnapshot) {
-          tapsSnapshot
-            .filter((t) => t.consumedByConsensusId === c.id)
-            .forEach((t) => pausedJudgeTapIdsRef.current.add(t.id));
+        // On initial snapshot hydration, ignore any pre-existing docs so refreshing never causes phantom beeps
+        if (!judgeHydratedRef.current) {
+          judgeHydratedRef.current = true;
+          matDocs.forEach((d) => consumedJudgeInputKeysRef.current.add(`${d.docId}_${d.submittedAt}`));
+          setRawJudgeDocs([]);
+          setJudgeTaps([]);
+          setJudgeHanteiVotes(judgeDocsToHanteiVotes(matDocs));
+          return;
         }
 
-        const wasPaused = pauseClockForJudgeSync(true);
-        const ptName = c.points === 3 ? 'Ippon' : c.points === 2 ? 'Waza-ari' : 'Yuko';
-        playVoiceAckTone(c.side);
-        showJudgeBanner(
-          `2-Second Sync Confirmed: J${c.judgeSlots.join(' + J')} → ${c.side.toUpperCase()} +${c.points} ${ptName}${wasPaused ? ' · Clock Paused (Yame)' : ''}`,
-        );
-        void handleScoreChangeRef.current(c.side, c.points);
-      }
-    };
-
-    const syncHantei = (votes: JudgeHanteiVote[]) => {
-      if (cancelled) return;
-      setJudgeHanteiVotes(votes);
-    };
-
-    const pollOnce = async () => {
-      try {
-        const res = await fetchJudgeState({
-          tatami: activeMat || undefined,
-          boutId: activeBoutIdVal || undefined,
+        // Strict 2-second expiry filter: expired or pre-resume inputs are immediately ignored and never contribute to consensus
+        const activeMatDocs = matDocs.filter((d) => {
+          const inputKey = `${d.docId}_${d.submittedAt}`;
+          if (consumedJudgeInputKeysRef.current.has(inputKey)) return false;
+          if (d.discipline === 'kumite' && d.mode === 'kumite') {
+            if (d.submittedAt < judgeSessionFloorMsRef.current) return false;
+            return isJudgeInputActive(d.submittedAt, now, JUDGE_INPUT_EXPIRY_MS);
+          }
+          return true;
         });
-        if (!res || cancelled) return;
-        setJudgeTaps(res.taps);
-        syncHantei(res.hanteiVotes);
-        processConsensusList(res.consensuses, res.taps);
-        checkMultiJudgeVotePause(res.taps);
-      } catch {
-        // ignore transient offline errors
-      }
-    };
 
-    void pollOnce();
-    const unsub = subscribeJudgeChannel({
-      onInit: ({ taps, consensuses, hanteiVotes }) => {
-        if (cancelled) return;
-        setJudgeTaps(taps);
-        syncHantei(hanteiVotes);
-        processConsensusList(consensuses, taps);
-        checkMultiJudgeVotePause(taps);
-      },
-      onTap: ({ consensus, taps, consensuses }) => {
-        if (cancelled) return;
-        setJudgeTaps(taps);
-        processConsensusList(consensus ? [consensus, ...consensuses] : consensuses, taps);
-        checkMultiJudgeVotePause(taps);
-      },
-      onHanteiUpdated: (votes) => syncHantei(votes),
-      onCleared: ({ taps, hanteiVotes }) => {
-        if (cancelled) return;
-        pausedJudgeTapIdsRef.current.clear();
-        setJudgeTaps(taps);
-        syncHantei(hanteiVotes);
-      },
-      onConnectionChange: setJudgeWsConnected,
-    });
+        const hanteiVotes = judgeDocsToHanteiVotes(matDocs);
+        setJudgeHanteiVotes(hanteiVotes);
 
-    const interval = window.setInterval(() => {
-      void pollOnce();
-    }, 3500);
+        const activeTaps = judgeDocsToTaps(activeMatDocs).filter(
+          (t) =>
+            !activeBoutIdVal ||
+            !t.boutId ||
+            t.boutId.startsWith('mat_') ||
+            t.boutId === activeBoutIdVal,
+        );
+
+        // Normalize boutId for matching active mat-level and bout-level taps together
+        const normalizedTaps = activeTaps.map((t) => ({
+          ...t,
+          boutId: activeBoutIdVal ?? t.boutId,
+        }));
+
+        const consensuses = computeTwoSecondConsensus(
+          normalizedTaps,
+          JUDGE_INPUT_EXPIRY_MS,
+          now,
+        );
+
+        let triggeredConsensus = false;
+
+        if (activeBoutIdVal && !isCompletedBout) {
+          for (const c of consensuses) {
+            if (processedConsensusIdsRef.current.has(c.id)) continue;
+
+            const clusterKey = `${activeBoutIdVal}|${c.side}`;
+            const lastAt = lastConsensusClusterRef.current.get(clusterKey) ?? 0;
+
+            const matchedTaps = normalizedTaps.filter(
+              (t) =>
+                t.side === c.side &&
+                isJudgeInputActive(t.createdAt, now, JUDGE_INPUT_EXPIRY_MS) &&
+                Math.abs(t.createdAt - c.triggeredAt) <= JUDGE_INPUT_EXPIRY_MS,
+            );
+            // Keep the most recent tap per distinct judge slot (prefer higher points on timestamp tie)
+            const latestBySlot = new Map<JudgeSlot, JudgePointTap>();
+            for (const tap of matchedTaps) {
+              const prev = latestBySlot.get(tap.judgeSlot);
+              if (
+                !prev ||
+                tap.createdAt > prev.createdAt ||
+                (tap.createdAt === prev.createdAt && tap.points > prev.points)
+              ) {
+                latestBySlot.set(tap.judgeSlot, tap);
+              }
+            }
+            const dedupedTaps = Array.from(latestBySlot.values()).sort(
+              (a, b) => a.judgeSlot - b.judgeSlot,
+            );
+            const distinctSlots = dedupedTaps.map((t) => t.judgeSlot);
+
+            if (distinctSlots.length < 2) continue;
+
+            const highestPoints = Math.max(
+              c.points,
+              ...dedupedTaps.map((t) => t.points),
+            ) as 1 | 2 | 3;
+            const breakdownText = dedupedTaps
+              .map((t) => `J${t.judgeSlot}: +${t.points}`)
+              .join(', ');
+            const ptName =
+              highestPoints === 3 ? 'Ippon' : highestPoints === 2 ? 'Waza-ari' : 'Yuko';
+            const callLabel = `+${highestPoints} ${ptName}`;
+
+            // If still inside cooldown for this side, silently upgrade an open proposal if higher points/more judges arrive
+            if (now - lastAt < JUDGE_INPUT_EXPIRY_MS) {
+              processedConsensusIdsRef.current.add(c.id);
+              setPendingConsensusProposals((prev) =>
+                prev.map((p) => {
+                  if (p.boutId !== activeBoutIdVal || p.side !== c.side) return p;
+                  if (
+                    highestPoints > p.points ||
+                    distinctSlots.length > p.judgeSlots.length ||
+                    breakdownText !== p.breakdownText
+                  ) {
+                    return {
+                      ...p,
+                      points: Math.max(p.points, highestPoints) as 1 | 2 | 3,
+                      callLabel:
+                        highestPoints >= p.points ? callLabel : p.callLabel,
+                      judgeSlots: distinctSlots,
+                      breakdownText,
+                    };
+                  }
+                  return p;
+                }),
+              );
+              continue;
+            }
+
+            // Mark consensus cluster processed immediately to prevent duplicate triggers/buzzers
+            // while keeping individual judge flag taps visible in the live 5-judge signal strip
+            processedConsensusIdsRef.current.add(c.id);
+            lastConsensusClusterRef.current.set(clusterKey, now);
+
+            // 1. Immediately pause/stop the match timer (isRunning = false until manually resumed)
+            const wasRunning = timerRunningRef.current;
+            if (wasRunning) {
+              timerRunningRef.current = false;
+              setTimerRunning(false);
+              clockExpiredRef.current = false;
+              void handlePauseTimerRef.current(true);
+            }
+
+            // 2. Play crisp 880Hz–1000Hz double-tone electronic WKF Yame buzzer (no external MP3)
+            playWkfConsensusYameBeep();
+
+            // 3. Highlight consensus call banner with one-click Confirm (+1/+2/+3) and Dismiss (NEVER auto-adds points)
+            const proposalKey = `consensus_${c.id}_${now}`;
+            setPendingConsensusProposals((prev) => {
+              const existingIdx = prev.findIndex(
+                (p) => p.boutId === activeBoutIdVal && p.side === c.side,
+              );
+              if (existingIdx !== -1) {
+                const existing = prev[existingIdx];
+                const nextPoints = Math.max(existing.points, highestPoints) as 1 | 2 | 3;
+                const nextPtName =
+                  nextPoints === 3 ? 'Ippon' : nextPoints === 2 ? 'Waza-ari' : 'Yuko';
+                const next = [...prev];
+                next[existingIdx] = {
+                  ...existing,
+                  points: nextPoints,
+                  callLabel: `+${nextPoints} ${nextPtName}`,
+                  judgeSlots: distinctSlots,
+                  breakdownText,
+                  triggeredAt: now,
+                };
+                return next;
+              }
+              return [
+                {
+                  key: proposalKey,
+                  boutId: activeBoutIdVal,
+                  side: c.side,
+                  points: highestPoints,
+                  callLabel,
+                  judgeSlots: distinctSlots,
+                  breakdownText,
+                  triggeredAt: now,
+                },
+                ...prev,
+              ];
+            });
+
+            showJudgeBanner(
+              `WKF Yame Consensus: ${c.side.toUpperCase()} ${callLabel} (${breakdownText})${wasRunning ? ' · Clock Paused' : ''} — Confirm or Dismiss`,
+            );
+
+            // 3b. Record Judge Calibration & Consistency telemetry (reaction lag + consensus spread)
+            const earliestTapTs = Math.min(...dedupedTaps.map((t) => t.createdAt));
+            const latestTapTs = Math.max(...dedupedTaps.map((t) => t.createdAt));
+            const reactionLagMsByJudge: Partial<Record<JudgeSlot, number>> = {};
+            for (const t of dedupedTaps) {
+              const lag = Math.max(0, t.createdAt - earliestTapTs);
+              const existingLag = reactionLagMsByJudge[t.judgeSlot];
+              if (existingLag === undefined || lag < existingLag) {
+                reactionLagMsByJudge[t.judgeSlot] = lag;
+              }
+            }
+            void recordJudgeAnalyticsEvent(
+              {
+                kind: 'kumite_consensus',
+                matNumber: activeMatNum,
+                divisionName: activeEntry?.bracket.divisionName ?? '',
+                boutId: activeBoutIdVal,
+                competitorLabel: `${activeEntry?.bout.aka?.name ?? 'AKA'} vs ${activeEntry?.bout.ao?.name ?? 'AO'}`,
+                side: c.side,
+                points: highestPoints,
+                outcome: 'consensus',
+                judgeSlots: distinctSlots,
+                reactionLagMsByJudge,
+                consensusSpreadMs: Math.max(0, latestTapTs - earliestTapTs),
+              },
+              { ownerUid, tournamentId },
+            );
+
+            triggeredConsensus = true;
+            break;
+          }
+        }
+
+        // Keep individual judge flag taps visible in the live signal strip even when consensus fires
+        void triggeredConsensus;
+        setRawJudgeDocs(activeMatDocs);
+        setJudgeTaps(activeTaps);
+      },
+      () => {
+        if (!cancelled) setJudgeWsConnected(false);
+      },
+    );
 
     return () => {
       cancelled = true;
       unsub();
-      window.clearInterval(interval);
       if (judgeConsensusBannerTimerRef.current !== null) {
         window.clearTimeout(judgeConsensusBannerTimerRef.current);
         judgeConsensusBannerTimerRef.current = null;
       }
     };
   }, [
-    appSettings.judgeKeypadsEnabled,
-    appSettings.twoSecondSyncRuleEnabled,
     activeEntry?.bout.id,
     activeEntry?.bout.winner,
     activeEntry?.bracket.tatami,
   ]);
+
+  const pendingJudgeCalls = useMemo(() => {
+    const activeBoutId = activeEntry?.bout.id ?? null;
+    const eligible = rawJudgeDocs
+      .filter((d) => {
+        if (d.discipline !== 'kumite' || d.mode !== 'kumite') return false;
+        if (d.side !== 'aka' && d.side !== 'ao') return false;
+        // Strict 2-second expiry: expired inputs are automatically removed from scoreboard
+        if (!isJudgeInputActive(d.submittedAt, judgeClockMs, JUDGE_INPUT_EXPIRY_MS)) return false;
+        const isPenalty = d.callType === 'penalty' || (d.call ?? '').toLowerCase() === 'chui';
+        const isPoints = d.callType === 'points' && (d.points === 1 || d.points === 2 || d.points === 3);
+        const isLegacyPoints = !d.callType && (d.points === 1 || d.points === 2 || d.points === 3);
+        if (!isPenalty && !isPoints && !isLegacyPoints) return false;
+        if (
+          activeBoutId &&
+          d.boutOrDivisionId &&
+          !d.boutOrDivisionId.startsWith('mat_') &&
+          d.boutOrDivisionId !== activeBoutId
+        ) {
+          return false;
+        }
+        const key = `${d.docId}_${d.submittedAt}`;
+        return !dismissedJudgeCallKeys.has(key) && !consumedJudgeInputKeysRef.current.has(key);
+      })
+      .map((d) => {
+        const isPenalty = d.callType === 'penalty' || (d.call ?? '').toLowerCase() === 'chui';
+        const side = d.side as BoutSide;
+        const points = !isPenalty && (d.points === 1 || d.points === 2 || d.points === 3) ? d.points : null;
+        const callLabel = isPenalty
+          ? 'Chui'
+          : points === 3
+            ? '+3 Ippon'
+            : points === 2
+              ? '+2 Waza-ari'
+              : '+1 Yuko';
+        const key = `${d.docId}_${d.submittedAt}`;
+        return {
+          key,
+          docId: d.docId,
+          judgeId: d.judgeId,
+          side,
+          isPenalty,
+          points,
+          callLabel,
+          submittedAt: d.submittedAt,
+          consensusSlots: [d.judgeId] as JudgeSlot[],
+        };
+      });
+
+    for (const item of eligible) {
+      const agreeing = eligible.filter(
+        (other) =>
+          other.side === item.side &&
+          other.isPenalty === item.isPenalty &&
+          Math.abs(other.submittedAt - item.submittedAt) <= JUDGE_INPUT_EXPIRY_MS,
+      );
+      item.consensusSlots = Array.from(new Set<JudgeSlot>(agreeing.map((a) => a.judgeId))).sort(
+        (a, b) => a - b,
+      );
+    }
+
+    return eligible.sort((a, b) => b.submittedAt - a.submittedAt);
+  }, [rawJudgeDocs, dismissedJudgeCallKeys, activeEntry?.bout.id, judgeClockMs]);
+
+  function dismissJudgeCall(callKey: string) {
+    const target = pendingJudgeCalls.find((c) => c.key === callKey);
+    if (target && activeEntry) {
+      void recordJudgeAnalyticsEvent(
+        {
+          kind: 'kumite_call',
+          matNumber: normalizeMatNumber(activeEntry.bracket.tatami),
+          divisionName: activeEntry.bracket.divisionName,
+          boutId: activeEntry.bout.id,
+          competitorLabel: `${activeEntry.bout.aka?.name ?? 'AKA'} vs ${activeEntry.bout.ao?.name ?? 'AO'}`,
+          side: target.side,
+          points: target.points,
+          isPenalty: target.isPenalty,
+          outcome: 'rejected',
+          judgeSlots: [target.judgeId],
+        },
+        { ownerUid: resolveWorkspaceUid(auth.currentUser?.uid) || undefined, tournamentId: getActiveCloudTournamentId() },
+      );
+    }
+    consumedJudgeInputKeysRef.current.add(callKey);
+    setDismissedJudgeCallKeys((prev) => {
+      const next = new Set(prev);
+      next.add(callKey);
+      return next;
+    });
+  }
+
+  function clearPendingMatSignalsOnResolve() {
+    const ownerUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    const mat = activeEntry?.bracket.tatami;
+    if (ownerUid && mat) {
+      rawJudgeDocs.forEach((d) => consumedJudgeInputKeysRef.current.add(`${d.docId}_${d.submittedAt}`));
+      void clearFirestoreJudgeScoresForMat(
+        ownerUid,
+        getActiveCloudTournamentId(),
+        mat,
+        rawJudgeDocs,
+      );
+    }
+    setJudgeConsensusBanner(null);
+  }
+
+  function dismissConsensusProposal(proposalKey: string) {
+    setPendingConsensusProposals((prev) => prev.filter((p) => p.key !== proposalKey));
+    clearPendingMatSignalsOnResolve();
+  }
+
+  async function confirmConsensusProposal(proposal: {
+    key: string;
+    side: BoutSide;
+    points: 1 | 2 | 3;
+    judgeSlots?: JudgeSlot[];
+  }) {
+    if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
+    if (timerRunningRef.current) return;
+    setPendingConsensusProposals((prev) => prev.filter((p) => p.key !== proposal.key));
+    clearPendingMatSignalsOnResolve();
+    const label =
+      proposal.judgeSlots && proposal.judgeSlots.length > 0
+        ? `WKF Consensus Confirmed (J${proposal.judgeSlots.join(' + J')})`
+        : 'WKF Consensus Confirmed';
+    await handleScoreChange(proposal.side, proposal.points, {
+      sourceLabel: label,
+      judgeSlots: proposal.judgeSlots,
+    });
+  }
+
+  async function confirmApplyJudgeCall(call: {
+    key: string;
+    side: BoutSide;
+    isPenalty: boolean;
+    points: 1 | 2 | 3 | null;
+  }) {
+    if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
+    if (!call.isPenalty && timerRunningRef.current) return;
+    const matched = pendingJudgeCalls.find((c) => c.key === call.key);
+    if (matched) {
+      void recordJudgeAnalyticsEvent(
+        {
+          kind: 'kumite_call',
+          matNumber: normalizeMatNumber(activeEntry.bracket.tatami),
+          divisionName: activeEntry.bracket.divisionName,
+          boutId: activeEntry.bout.id,
+          competitorLabel: `${activeEntry.bout.aka?.name ?? 'AKA'} vs ${activeEntry.bout.ao?.name ?? 'AO'}`,
+          side: call.side,
+          points: call.points,
+          isPenalty: call.isPenalty,
+          outcome: 'confirmed',
+          judgeSlots: [matched.judgeId],
+        },
+        { ownerUid: resolveWorkspaceUid(auth.currentUser?.uid) || undefined, tournamentId: getActiveCloudTournamentId() },
+      );
+    }
+    consumedJudgeInputKeysRef.current.add(call.key);
+    setDismissedJudgeCallKeys((prev) => {
+      const next = new Set(prev);
+      next.add(call.key);
+      return next;
+    });
+    if (call.isPenalty) {
+      await handlePenaltyChange(call.side, 1, false);
+    } else if (call.points) {
+      await handleScoreChange(call.side, call.points);
+    }
+  }
 
   // Countdown timer tick (pure updater; stop & expiry handled in separate effect)
   useEffect(() => {
@@ -849,6 +1370,17 @@ export function ScoreboardView({
 
     return () => window.clearInterval(interval);
   }, [timerRunning, activeEntry]);
+
+  // Publish live 1-second timer ticks to local OBS bus & Firestore while running
+  useEffect(() => {
+    if (!timerRunning || !activeEntry || activeEntry.bracket.discipline !== 'kumite' || activeEntry.bout.winner) {
+      return;
+    }
+    const ownerUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    const tournamentId = getActiveCloudTournamentId();
+    const matNum = normalizeMatNumber(activeEntry.bracket.tatami);
+    void publishActiveMatClockTick(ownerUid, tournamentId, matNum, remainingSeconds, true);
+  }, [timerRunning, remainingSeconds, activeEntry?.bout.id, activeEntry?.bracket.discipline, activeEntry?.bracket.tatami, activeEntry?.bout.winner]);
 
   // Stop the clock cleanly when a running countdown reaches 0
   useEffect(() => {
@@ -1026,8 +1558,14 @@ export function ScoreboardView({
     }
   }
 
-  async function handleScoreChange(side: BoutSide, delta: number) {
+  async function handleScoreChange(
+    side: BoutSide,
+    delta: number,
+    meta?: { sourceLabel?: string; judgeSlots?: JudgeSlot[] },
+  ) {
     if (!activeEntry || activeEntry.bout.winner || resolvingRef.current) return;
+    // Manual scoreboard scoring is only allowed when the timer is stopped
+    if (timerRunningRef.current) return;
     warmUpAudioContext();
     const boutId = activeEntry.bout.id;
     const live = liveBoutStateRef.current;
@@ -1093,7 +1631,9 @@ export function ScoreboardView({
                 ? '+1 Yuko'
                 : `${delta} Point Adjustment`,
         side,
-        detail: `Score ${nextAka} - ${nextAo}`,
+        detail: meta?.sourceLabel
+          ? `${meta.sourceLabel} · Score ${nextAka} - ${nextAo}`
+          : `Score ${nextAka} - ${nextAo}`,
       },
     ];
     if (senshuAutoAwarded) {
@@ -1368,6 +1908,28 @@ export function ScoreboardView({
     if (!activeEntry || activeEntry.bout.winner || remainingSeconds === 0) return;
     warmUpAudioContext();
     clockExpiredRef.current = false;
+
+    // Clear stale judge inputs and closed consensus state whenever the timer resumes
+    judgeSessionFloorMsRef.current = Date.now();
+    setDismissedJudgeCallKeys(new Set());
+    setPendingConsensusProposals([]);
+    setRawJudgeDocs([]);
+    setJudgeTaps([]);
+    setJudgeConsensusBanner(null);
+    pausedJudgeTapIdsRef.current.clear();
+    processedConsensusIdsRef.current.clear();
+    consumedJudgeInputKeysRef.current.clear();
+    lastConsensusClusterRef.current.clear();
+    const wsUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    if (wsUid) {
+      void clearFirestoreJudgeScoresForMat(
+        wsUid,
+        getActiveCloudTournamentId(),
+        activeEntry.bracket.tatami,
+        rawJudgeDocs,
+      );
+    }
+
     const isFirstStart = !hasStartedOnce;
     if (isFirstStart) {
       setHasStartedOnce(true);
@@ -1381,6 +1943,7 @@ export function ScoreboardView({
         timeline: nextTimeline,
       });
     }
+    timerRunningRef.current = true;
     setTimerRunning(true);
     speakRefereeCommand(isFirstStart ? 'Shobu Hajime' : 'Tsuzukete Hajime', ttsEnabled);
   }
@@ -1463,8 +2026,26 @@ export function ScoreboardView({
     boutTimelineRef.current = [];
     setBoutTimeline([]);
     setOfficialSignOff(null);
-    if (appSettings.judgeKeypadsEnabled) {
-      void clearServerJudgeBoutInputs({ boutId: activeEntry.bout.id });
+    setTeamSeries(null);
+    judgeSessionFloorMsRef.current = Date.now();
+    setDismissedJudgeCallKeys(new Set());
+    setPendingConsensusProposals([]);
+    setRawJudgeDocs([]);
+    setJudgeTaps([]);
+    setJudgeHanteiVotes([]);
+    setJudgeConsensusBanner(null);
+    pausedJudgeTapIdsRef.current.clear();
+    processedConsensusIdsRef.current.clear();
+    consumedJudgeInputKeysRef.current.clear();
+    lastConsensusClusterRef.current.clear();
+    const wsUid = resolveWorkspaceUid(auth.currentUser?.uid);
+    if (wsUid) {
+      void clearFirestoreJudgeScoresForMat(
+        wsUid,
+        getActiveCloudTournamentId(),
+        activeEntry.bracket.tatami,
+        rawJudgeDocs,
+      );
     }
     await onResetBout(activeEntry.bout.id);
   }
@@ -1550,7 +2131,7 @@ export function ScoreboardView({
   }
 
   function handleTriggerWalkout(withVoice = true) {
-    if (!appSettings.arenaWalkoutEnabled || !activeEntry) return;
+    if (!activeEntry) return;
     if (walkoutTimerRef.current !== null) {
       window.clearTimeout(walkoutTimerRef.current);
       walkoutTimerRef.current = null;
@@ -1576,6 +2157,28 @@ export function ScoreboardView({
       walkoutTimerRef.current = null;
       setWalkoutOverlay(null);
     }, durationMs + 150);
+  }
+
+  function handleStartBroadcastVr(side: BoutSide) {
+    if (!activeEntry) return;
+    if (reviewTimerRef.current !== null) {
+      window.clearTimeout(reviewTimerRef.current);
+      reviewTimerRef.current = null;
+    }
+    if (timerRunning) {
+      void handlePauseTimer();
+    }
+    setActiveReview({
+      side,
+      status: 'reviewing',
+      requestedAt: Date.now(),
+    });
+    if (appSettings.videoReplayEnabled) {
+      replayBuffer.addMarker(`VR Challenge (${side.toUpperCase()})`, side, currentClockLabel);
+      setReplaySnapshotFrames(replayBuffer.getFramesSnapshot());
+      setReplayReviewSide(side);
+      setReplayModalOpen(true);
+    }
   }
 
   function handleOpenReplay(side: BoutSide | null) {
@@ -1916,6 +2519,17 @@ export function ScoreboardView({
   ) => {
     if (!activeEntry || activeEntry.bracket.discipline !== 'kumite') return;
 
+    // Shared cross-engine dedupe (Speech + Local Hybrid never double-fire the same command)
+    const dispatchKey = `${cmd.type}:${'side' in cmd ? cmd.side : ''}:${'delta' in cmd ? cmd.delta : ''}`;
+    const nowDispatch = Date.now();
+    if (
+      dispatchKey === lastVoiceDispatchRef.current.key &&
+      nowDispatch - lastVoiceDispatchRef.current.at < 650
+    ) {
+      return;
+    }
+    lastVoiceDispatchRef.current = { key: dispatchKey, at: nowDispatch };
+
     if (cmd.type === 'undo_last') {
       executeVoiceUndo();
       setLastVoiceEvent({
@@ -1928,16 +2542,17 @@ export function ScoreboardView({
     }
 
     if (cmd.type === 'start_clock') {
-      if (!timerRunning && !activeEntry.bout.winner && remainingSeconds > 0) {
+      if (!timerRunningRef.current && !activeEntry.bout.winner && remainingSeconds > 0) {
         playVoiceAckTone('clock');
         const wasStarted = hasStartedOnce;
         clockExpiredRef.current = false;
         if (!wasStarted) {
           setHasStartedOnce(true);
         }
+        timerRunningRef.current = true;
         setTimerRunning(true);
-        speakRefereeCommand(wasStarted ? 'Tsuzukete Hajime' : 'Shobu Hajime', ttsEnabled);
         pushVoiceUndo(() => {
+          timerRunningRef.current = false;
           setTimerRunning(false);
           if (!wasStarted) setHasStartedOnce(false);
         });
@@ -1952,8 +2567,9 @@ export function ScoreboardView({
     }
 
     if (cmd.type === 'pause_clock') {
-      if (timerRunning) {
+      if (timerRunningRef.current) {
         playVoiceAckTone('clock');
+        timerRunningRef.current = false;
         setTimerRunning(false);
         void onPersistBoutState(activeEntry.bout.id, {
           akaScore,
@@ -1972,6 +2588,7 @@ export function ScoreboardView({
           status: 'in_progress',
         });
         pushVoiceUndo(() => {
+          timerRunningRef.current = true;
           setTimerRunning(true);
         });
         setLastVoiceEvent({
@@ -1989,6 +2606,7 @@ export function ScoreboardView({
         const prevRemaining = remainingSeconds;
         playVoiceAckTone('clock');
         clockExpiredRef.current = false;
+        timerRunningRef.current = false;
         setTimerRunning(false);
         setHasStartedOnce(false);
         setRemainingSeconds(activeRoundClock);
@@ -2016,10 +2634,15 @@ export function ScoreboardView({
     if (activeEntry.bout.winner || resolvingRef.current) return;
 
     if (cmd.type === 'score') {
+      // In WKF flow, calling a Japanese score command implies Yame — stop the clock so the score is never dropped
+      if (timerRunningRef.current) {
+        timerRunningRef.current = false;
+        setTimerRunning(false);
+      }
       playVoiceAckTone(cmd.side);
       const side = cmd.side;
       const delta = cmd.delta;
-      void handleScoreChange(side, delta);
+      void handleScoreChange(side, delta, { sourceLabel: `Voice (${cmd.matchedText})` });
       if (delta > 0) {
         pushVoiceUndo(() => handleScoreChange(side, -delta));
       } else {
@@ -2077,53 +2700,210 @@ export function ScoreboardView({
     }
   };
 
+  const needSpeechMonitor = (appSettings.voiceEngineMode ?? 'offline') === 'speech' && micSetupOpen;
+
   useEffect(() => {
-    if (!voiceControlOn) {
+    if (!appSettings.voiceCommandsEnabled || !voiceControlOn) {
       voiceListenerRef.current?.stop();
       voiceListenerRef.current = null;
+      voskVoiceRef.current?.stop();
+      voskVoiceRef.current = null;
+      liveAudioNodesRef.current = null;
+      localDspRef.current?.stop();
+      localDspRef.current = null;
+      micMonitorRef.current?.stop();
+      micMonitorRef.current = null;
       setVoiceStatus('idle');
       setVoiceInterimText('');
+      setVoiceLastMatched(false);
+      setMicLevel(0);
+      setMicFellBack(false);
+      setLocalVadSpeaking(false);
+      setTrainingCommandId(null);
+      if (!appSettings.voiceCommandsEnabled && voiceControlOn) {
+        setVoiceControlOn(false);
+        setVoiceError(null);
+      }
       return;
     }
 
     warmUpAudioContext();
     setVoiceError(null);
-    const handle = startLowLatencyVoiceControl({
-      locale: appSettings.voiceControlLocale,
-      echoGuardEnabled: true,
-      onStatusChange: (status, detail) => {
-        setVoiceStatus(status);
-        if (detail) {
-          setVoiceError(detail);
-        } else if (status === 'listening') {
-          setVoiceError(null);
-        }
-        if (status === 'permission-denied' || status === 'unsupported') {
-          setVoiceControlOn(false);
-        }
-      },
-      onInterimText: (txt) => {
-        setVoiceInterimText(txt);
-      },
-      onCommand: (cmd, meta) => {
-        voiceCommandExecutorRef.current(cmd, meta);
-      },
-    });
-    voiceListenerRef.current = handle;
+    setTrainingNotice(null);
+
+    const engineMode: VoiceEngineMode = appSettings.voiceEngineMode ?? 'offline';
+    const wantOfflineVosk = engineMode === 'offline' || engineMode === 'hybrid';
+    const wantSpeechOnly = engineMode === 'speech';
+    const wantLocalDsp = engineMode === 'local' || engineMode === 'hybrid';
+
+    const attachLocalDsp = (ctx: AudioContext, analyser: AnalyserNode) => {
+      localDspRef.current?.stop();
+      const dsp = startLocalMicDspMatcher({
+        analyser,
+        sampleRate: ctx.sampleRate,
+        minConfidence: engineMode === 'hybrid' ? 0.58 : 0.52,
+        shouldIgnore: () => isTtsEchoWindowActive(),
+        onVadState: (sp) => setLocalVadSpeaking(sp),
+        onCommandMatch: (m) => {
+          if (!wantLocalDsp) return;
+          setVoiceInterimText(m.spec.label);
+          setVoiceLastMatched(true);
+          voiceCommandExecutorRef.current(m.spec.buildCommand(), {
+            matchedText: m.spec.label,
+            source: 'local',
+            latencyMs: m.latencyMs,
+          });
+        },
+        onTrainingComplete: (cmdId, templates) => {
+          setTrainingCommandId(null);
+          const count = templates.filter((t) => t.commandId === cmdId).length;
+          setTrainingNotice(`Saved sample #${count} for "${cmdId.replace(/_/g, ' ')}".`);
+        },
+        onTrainingError: (msg) => {
+          setTrainingCommandId(null);
+          setTrainingNotice(msg);
+        },
+      });
+      localDspRef.current = dsp;
+    };
+
+    let fallbackSpeech: VoiceListenerHandle | null = null;
+    const startBrowserSpeechFallback = (notice?: string) => {
+      if (fallbackSpeech) return;
+      if (notice) setVoiceError(notice);
+      fallbackSpeech = startLowLatencyVoiceControl({
+        locale: appSettings.voiceControlLocale,
+        echoGuardEnabled: true,
+        onStatusChange: (status, detail) => {
+          setVoiceStatus(status);
+          if (detail) {
+            setVoiceError(detail);
+          } else if (status === 'listening' && !notice) {
+            setVoiceError(null);
+          }
+          if (status === 'permission-denied' || (status === 'unsupported' && !wantLocalDsp)) {
+            setVoiceControlOn(false);
+          }
+        },
+        onInterimText: (txt, matched) => {
+          setVoiceInterimText(txt);
+          setVoiceLastMatched(Boolean(matched));
+        },
+        onCommand: (cmd, meta) => {
+          voiceCommandExecutorRef.current(cmd, meta);
+        },
+      });
+      voiceListenerRef.current = fallbackSpeech;
+    };
+
+    let voskClient: VoskVoiceClientHandle | null = null;
+    let monitor: MicMonitorHandle | null = null;
+
+    if (wantOfflineVosk) {
+      // Single external-mic capture powers BOTH free offline Vosk WASM AND local DTW (in Hybrid mode)
+      voskClient = startVoskVoiceClient({
+        deviceId: appSettings.selectedMicId || '',
+        locale: appSettings.voiceControlLocale,
+        echoGuardEnabled: true,
+        onStatusChange: (status, detail) => {
+          setVoiceStatus(status);
+          if (detail) {
+            setVoiceError(detail);
+          } else if (status === 'listening') {
+            setVoiceError(null);
+          }
+          if (status === 'permission-denied') {
+            setVoiceControlOn(false);
+          }
+        },
+        onUnavailable: (reason) => {
+          voskClient?.stop();
+          voskVoiceRef.current = null;
+          startBrowserSpeechFallback(`${reason} Using Browser Speech instead.`);
+        },
+        onLevel: (lvl) => setMicLevel(lvl),
+        onActiveDevice: (_id, label, fellBack) => {
+          setMicActiveLabel(label);
+          setMicFellBack(fellBack);
+        },
+        onAudioReady: (_stream, ctx, analyser) => {
+          liveAudioNodesRef.current = { ctx, analyser };
+          if (wantLocalDsp) {
+            attachLocalDsp(ctx, analyser);
+          }
+        },
+        onInterimText: (txt, matched) => {
+          setVoiceInterimText(txt);
+          setVoiceLastMatched(Boolean(matched));
+        },
+        onCommand: (cmd, meta) => {
+          voiceCommandExecutorRef.current(cmd, meta);
+        },
+      });
+      voskVoiceRef.current = voskClient;
+    } else if (engineMode === 'local' || (wantSpeechOnly && needSpeechMonitor)) {
+      monitor = startMicMonitor({
+        deviceId: appSettings.selectedMicId || '',
+        onLevel: (lvl) => setMicLevel(lvl),
+        onActiveDevice: (_id, label, fellBack) => {
+          setMicActiveLabel(label);
+          setMicFellBack(fellBack);
+          if (engineMode === 'local') setVoiceStatus('listening');
+        },
+        onReady: (_stream, ctx, analyser) => {
+          attachLocalDsp(ctx, analyser);
+        },
+        onError: (msg) => {
+          if (engineMode === 'local') {
+            setVoiceError(msg);
+            setVoiceStatus('error');
+          }
+        },
+      });
+      micMonitorRef.current = monitor;
+    } else {
+      setMicLevel(0);
+      setMicActiveLabel('');
+      setMicFellBack(false);
+    }
+
+    if (wantSpeechOnly) {
+      startBrowserSpeechFallback();
+    } else if (engineMode === 'local') {
+      setVoiceStatus('starting');
+    }
 
     return () => {
-      handle.stop();
-      if (voiceListenerRef.current === handle) {
+      voskClient?.stop();
+      if (voskVoiceRef.current === voskClient) {
+        voskVoiceRef.current = null;
+        liveAudioNodesRef.current = null;
+      }
+      fallbackSpeech?.stop();
+      if (voiceListenerRef.current === fallbackSpeech) {
         voiceListenerRef.current = null;
       }
+      localDspRef.current?.stop();
+      localDspRef.current = null;
+      monitor?.stop();
+      if (monitor && micMonitorRef.current === monitor) {
+        micMonitorRef.current = null;
+      }
     };
-  }, [voiceControlOn]);
+  }, [
+    voiceControlOn,
+    appSettings.voiceCommandsEnabled,
+    appSettings.selectedMicId,
+    appSettings.voiceEngineMode,
+    appSettings.voiceControlLocale,
+    needSpeechMonitor,
+  ]);
 
   useEffect(() => {
-    if (voiceControlOn && voiceListenerRef.current) {
+    if (appSettings.voiceCommandsEnabled && voiceControlOn && voiceListenerRef.current) {
       voiceListenerRef.current.setLocale(appSettings.voiceControlLocale);
     }
-  }, [voiceControlOn, appSettings.voiceControlLocale]);
+  }, [voiceControlOn, appSettings.voiceControlLocale, appSettings.voiceCommandsEnabled]);
 
   const mins = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
   const secs = String(remainingSeconds % 60).padStart(2, '0');
@@ -2152,6 +2932,185 @@ export function ScoreboardView({
   );
   const isKikenResult = Boolean(isCompleted && /kiken/i.test(activeEntry?.bout.winReason || ''));
   const isShikkakuResult = Boolean(isCompleted && /shikkaku/i.test(activeEntry?.bout.winReason || ''));
+
+  const isTeamBout = Boolean(
+    activeEntry?.bracket.isTeam ||
+      /\bteam\b/i.test(activeEntry?.bracket.divisionName ?? '') ||
+      activeEntry?.bout.aka?.isTeam ||
+      activeEntry?.bout.ao?.isTeam,
+  );
+  const isTeamKumiteSeries = Boolean(isTeamBout && activeEntry?.bracket.discipline === 'kumite');
+
+  const resolvedTeamSeries: TeamKumiteSeries | null = useMemo(() => {
+    if (!activeEntry || !isTeamKumiteSeries) return null;
+    if (teamSeries) return teamSeries;
+    const defaultBestOf: 3 | 5 = (activeEntry.bracket.teamSize ?? 3) >= 5 ? 5 : 3;
+    return {
+      bestOf: defaultBestOf,
+      akaTeamWins: 0,
+      aoTeamWins: 0,
+      currentBoutIndex: 1,
+      akaActiveFighter: activeEntry.bout.aka?.teamMembers?.[0] || '',
+      aoActiveFighter: activeEntry.bout.ao?.teamMembers?.[0] || '',
+      subBouts: [],
+    };
+  }, [activeEntry, isTeamKumiteSeries, teamSeries]);
+
+  async function handleUpdateTeamSeriesConfig(
+    patch: Partial<Pick<TeamKumiteSeries, 'bestOf' | 'akaActiveFighter' | 'aoActiveFighter'>>,
+  ) {
+    if (!activeEntry || !resolvedTeamSeries || activeEntry.bout.winner) return;
+    const nextSeries: TeamKumiteSeries = {
+      ...resolvedTeamSeries,
+      ...patch,
+    };
+    setTeamSeries(nextSeries);
+    try {
+      await onPersistBoutState(activeEntry.bout.id, {
+        teamSeries: nextSeries,
+        status: 'in_progress',
+      });
+    } catch {
+      // non-fatal background sync
+    }
+  }
+
+  async function handleRecordTeamSubBout(winnerSide: BoutSide | 'draw') {
+    if (!activeEntry || !resolvedTeamSeries || activeEntry.bout.winner || resolvingRef.current) return;
+    warmUpAudioContext();
+    clockExpiredRef.current = false;
+    setTimerRunning(false);
+    setHasStartedOnce(false);
+    atoshiTriggeredRef.current = durationSeconds <= atoshiBarakuSeconds;
+    senshuLostInAtoshiRef.current = { aka: false, ao: false };
+
+    const boutNum = resolvedTeamSeries.currentBoutIndex;
+    const subEntry = {
+      index: boutNum,
+      akaFighter: resolvedTeamSeries.akaActiveFighter || undefined,
+      aoFighter: resolvedTeamSeries.aoActiveFighter || undefined,
+      akaScore,
+      aoScore,
+      winnerSide,
+      reason:
+        winnerSide === 'draw'
+          ? 'Hikiwake (Draw)'
+          : akaScore !== aoScore
+            ? `${akaScore}-${aoScore}`
+            : akaSenshu || aoSenshu
+              ? 'Senshu'
+              : 'Decision',
+    };
+
+    const nextSubBouts = [...resolvedTeamSeries.subBouts, subEntry];
+    const nextAkaWins = resolvedTeamSeries.akaTeamWins + (winnerSide === 'aka' ? 1 : 0);
+    const nextAoWins = resolvedTeamSeries.aoTeamWins + (winnerSide === 'ao' ? 1 : 0);
+    const nextIndex = nextSubBouts.length + 1;
+    const akaMembers = activeEntry.bout.aka?.teamMembers ?? [];
+    const aoMembers = activeEntry.bout.ao?.teamMembers ?? [];
+
+    const nextSeries: TeamKumiteSeries = {
+      bestOf: resolvedTeamSeries.bestOf,
+      akaTeamWins: nextAkaWins,
+      aoTeamWins: nextAoWins,
+      currentBoutIndex: nextIndex,
+      akaActiveFighter: akaMembers[nextIndex - 1] ?? resolvedTeamSeries.akaActiveFighter,
+      aoActiveFighter: aoMembers[nextIndex - 1] ?? resolvedTeamSeries.aoActiveFighter,
+      subBouts: nextSubBouts,
+    };
+
+    setTeamSeries(nextSeries);
+    setAkaScore(0);
+    setAoScore(0);
+    setAkaPenalties(0);
+    setAoPenalties(0);
+    setAkaSenshu(false);
+    setAoSenshu(false);
+    setAkaIppons(0);
+    setAoIppons(0);
+    setTieBreakRound(1);
+    setRemainingSeconds(durationSeconds);
+    liveBoutStateRef.current = {
+      akaScore: 0,
+      aoScore: 0,
+      akaPenalties: 0,
+      aoPenalties: 0,
+      akaSenshu: false,
+      aoSenshu: false,
+      akaIppons: 0,
+      aoIppons: 0,
+      tieBreakRound: 1,
+      durationSeconds,
+      remainingSeconds: durationSeconds,
+      pointGap,
+      atoshiBarakuSeconds,
+    };
+
+    const nextTimeline = recordTimelineEvents([
+      {
+        action:
+          winnerSide === 'draw'
+            ? `Team Sub-Bout #${boutNum}: Hikiwake (${akaScore}-${aoScore})`
+            : `Team Sub-Bout #${boutNum}: ${winnerSide.toUpperCase()} Win (${akaScore}-${aoScore})`,
+        side: winnerSide === 'draw' ? undefined : winnerSide,
+        detail: `Series ${nextAkaWins} - ${nextAoWins} (Best of ${nextSeries.bestOf})`,
+      },
+    ]);
+
+    try {
+      await onPersistBoutState(activeEntry.bout.id, {
+        akaScore: 0,
+        aoScore: 0,
+        akaPenalties: 0,
+        aoPenalties: 0,
+        akaSenshu: false,
+        aoSenshu: false,
+        akaIppons: 0,
+        aoIppons: 0,
+        tieBreakRound: 1,
+        durationSeconds,
+        remainingSeconds: durationSeconds,
+        status: 'in_progress',
+        timeline: nextTimeline,
+        teamSeries: nextSeries,
+      });
+      onNotify?.(
+        `Sub-bout #${boutNum} saved (${nextAkaWins}-${nextAoWins}). Clock reset for next team bout.`,
+        'info',
+      );
+    } catch {
+      // non-fatal background sync
+    }
+  }
+
+  async function handleUndoLastTeamSubBout() {
+    if (!activeEntry || !resolvedTeamSeries || activeEntry.bout.winner || resolvedTeamSeries.subBouts.length === 0) {
+      return;
+    }
+    const prevSubBouts = resolvedTeamSeries.subBouts.slice(0, -1);
+    const removed = resolvedTeamSeries.subBouts[resolvedTeamSeries.subBouts.length - 1];
+    const nextAkaWins = Math.max(0, resolvedTeamSeries.akaTeamWins - (removed.winnerSide === 'aka' ? 1 : 0));
+    const nextAoWins = Math.max(0, resolvedTeamSeries.aoTeamWins - (removed.winnerSide === 'ao' ? 1 : 0));
+    const nextSeries: TeamKumiteSeries = {
+      bestOf: resolvedTeamSeries.bestOf,
+      akaTeamWins: nextAkaWins,
+      aoTeamWins: nextAoWins,
+      currentBoutIndex: prevSubBouts.length + 1,
+      akaActiveFighter: removed.akaFighter ?? resolvedTeamSeries.akaActiveFighter,
+      aoActiveFighter: removed.aoFighter ?? resolvedTeamSeries.aoActiveFighter,
+      subBouts: prevSubBouts,
+    };
+    setTeamSeries(nextSeries);
+    try {
+      await onPersistBoutState(activeEntry.bout.id, {
+        teamSeries: nextSeries,
+        status: prevSubBouts.length > 0 ? 'in_progress' : 'pending',
+      });
+      onNotify?.(`Undid sub-bout #${removed.index}. Series reverted to ${nextAkaWins}-${nextAoWins}.`, 'info');
+    } catch {
+      // non-fatal background sync
+    }
+  }
 
   scoreboardKeyHandlerRef.current = (e: KeyboardEvent) => {
     if (kumiteArenaOpen || kataArenaTarget !== null || replayModalOpen || suppressGlobalKeys) return;
@@ -2201,7 +3160,7 @@ export function ScoreboardView({
       return;
     }
 
-    if (key === 'w' && appSettings.arenaWalkoutEnabled) {
+    if (key === 'w') {
       e.preventDefault();
       handleTriggerWalkout(true);
       return;
@@ -2309,141 +3268,170 @@ export function ScoreboardView({
   function getPenaltyStyle(idx: number, currentCount: number, isRedSide: boolean): string {
     if (idx >= currentCount) {
       return isRedSide
-        ? 'bg-slate-950/50 border-red-800/50 text-red-200/40 hover:border-amber-400/60'
-        : 'bg-slate-950/50 border-blue-800/50 text-blue-200/40 hover:border-amber-400/60';
+        ? 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#A09A90] dark:text-[#787268] hover:border-[#C83E35]/60'
+        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#A09A90] dark:text-[#787268] hover:border-[#2861CE]/60';
     }
     if (idx === 4) {
-      return 'bg-red-600 border-red-300 text-white';
+      return 'bg-[#C83E35] border-[#C83E35] text-white';
     }
     if (idx === 3) {
-      return 'bg-orange-500 border-orange-300 text-slate-950';
+      return 'bg-[#C28A35] border-[#C28A35] text-white';
     }
-    return 'bg-amber-400 border-amber-300 text-slate-950';
+    return 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] text-[#8A692B] dark:text-[#DFBE76]';
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
-            Digital Tatami Scoreboard
+    <div className={focusMode ? 'fixed inset-0 z-50 overflow-y-auto bg-[#F7F4ED] dark:bg-[#0A0A0A] p-4 sm:p-6 space-y-4' : 'space-y-4'}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl md:text-2xl font-extrabold tracking-tight text-[#27251F] dark:text-[#F5F2EB] leading-tight">
+            Kumite Scoreboard
           </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            Select any scheduled bout to run live Kumite scoring with TTS commands, Atoshi Baraku alerts, and custom point gap rules.
+          <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5 truncate">
+            {activeEntry && activeEntry.bracket.discipline === 'kumite'
+              ? `Bout ${activeEntry.bout.number} · ${activeEntry.bracket.divisionName} · ${getBoutRoundLabel(activeEntry.bout, activeEntry.bracket.rounds.length)}`
+              : 'Select a scheduled bout to run live scoring.'}
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <a
-            href={getArenaSpectatorHref()}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => {
-              e.preventDefault();
-              openArenaSpectatorWindow();
-            }}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border bg-blue-950/50 border-blue-700/80 text-blue-200 hover:bg-blue-900/50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-            Open Spectator TV
-          </a>
-
-          {appSettings.coachQrEnabled && (
+          {!focusMode && (
             <button
               type="button"
-              onClick={() => onOpenCoachQr?.(activeEntry?.bracket.tatami ?? null)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border bg-emerald-950/50 border-emerald-700/80 text-emerald-200 hover:bg-emerald-900/50 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setShowBoutSidebar((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] transition-colors whitespace-nowrap shrink-0"
+              title={showBoutSidebar ? 'Hide bout list' : 'Show bout list'}
             >
-              <QrCode className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-              Coach QR
+              {showBoutSidebar ? (
+                <PanelLeftClose className="w-3.5 h-3.5 text-[#716D65] dark:text-[#A8A298]" aria-hidden="true" />
+              ) : (
+                <PanelLeftOpen className="w-3.5 h-3.5 text-[#716D65] dark:text-[#A8A298]" aria-hidden="true" />
+              )}
+              {showBoutSidebar ? 'Hide List' : 'Bouts'}
             </button>
           )}
 
-          {appSettings.judgeKeypadsEnabled && (
-            <button
-              type="button"
-              onClick={() => onOpenJudgeQr?.(activeEntry?.bracket.tatami ?? null)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border bg-violet-950/50 border-violet-700/80 text-violet-200 hover:bg-violet-900/50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Tablet className="w-3.5 h-3.5 text-violet-400" aria-hidden="true" />
-              Judge QR
-            </button>
+          {appSettings.voiceCommandsEnabled && (
+            <>
+              <button
+                type="button"
+                disabled={!voiceSupported && !isMediaDevicesSupported()}
+                onClick={() => {
+                  warmUpAudioContext();
+                  setVoiceError(null);
+                  setVoiceControlOn((v) => !v);
+                }}
+                title={
+                  voiceSupported || isMediaDevicesSupported()
+                    ? 'Hands-free WKF voice control (supports external USB/Bluetooth microphones)'
+                    : 'Microphone capture is not supported in this browser'
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                  voiceControlOn
+                    ? 'bg-[#32835C] border-[#32835C] text-white hover:bg-[#296D4C]'
+                    : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18]'
+                }`}
+              >
+                {voiceControlOn ? (
+                  <Mic className="w-3.5 h-3.5 text-white animate-pulse" aria-hidden="true" />
+                ) : (
+                  <MicOff className="w-3.5 h-3.5 text-[#716D65] dark:text-[#A8A298]" aria-hidden="true" />
+                )}
+                {voiceControlOn
+                  ? appSettings.voiceEngineMode === 'offline'
+                    ? 'Offline Mic'
+                    : appSettings.voiceEngineMode === 'local'
+                      ? 'Trained Mic'
+                      : appSettings.voiceEngineMode === 'hybrid'
+                        ? 'Hybrid Mic'
+                        : 'Mic Live'
+                  : 'Voice Mic'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTtsEnabled((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border transition-colors whitespace-nowrap shrink-0 ${
+                  ttsEnabled
+                    ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/45 text-[#8A692B] dark:text-[#DFBE76] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416]'
+                    : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
+                }`}
+                title="Toggle fast Japanese referee TTS announcements"
+              >
+                {ttsEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                {ttsEnabled ? 'TTS On' : 'TTS Off'}
+              </button>
+            </>
           )}
 
           <button
             type="button"
-            onClick={() => setShowShortcutsModal((v) => !v)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            onClick={() => setUtilityTab((t) => (t === 'tools' ? null : 'tools'))}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border transition-colors whitespace-nowrap shrink-0 ${
+              utilityTab === 'tools'
+                ? 'bg-[#B9954D] border-[#B9954D] text-[#0A0A0A]'
+                : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#B9954D]'
+            }`}
           >
-            <Keyboard className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-            Keyboard Shortcuts (?)
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            Tools
           </button>
 
           <button
             type="button"
-            disabled={!voiceSupported}
-            onClick={() => {
-              warmUpAudioContext();
-              setVoiceError(null);
-              setVoiceControlOn((v) => !v);
-            }}
-            title={
-              voiceSupported
-                ? 'Hands-free ultra-low-latency voice scoreboard commands'
-                : 'Voice recognition is not supported in this browser'
-            }
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              voiceControlOn
-                ? 'bg-emerald-950/60 border-emerald-500/80 text-emerald-200 hover:bg-emerald-900/60'
-                : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800'
-            }`}
+            onClick={() => setFocusMode((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] transition-colors whitespace-nowrap shrink-0"
+            title={focusMode ? 'Exit full-screen scoreboard' : 'Full-screen focus mode'}
           >
-            {voiceControlOn ? (
-              <Mic className="w-3.5 h-3.5 text-emerald-400 animate-pulse" aria-hidden="true" />
+            {focusMode ? (
+              <Minimize2 className="w-3.5 h-3.5 text-[#716D65] dark:text-[#A8A298]" aria-hidden="true" />
             ) : (
-              <MicOff className="w-3.5 h-3.5" aria-hidden="true" />
+              <Maximize2 className="w-3.5 h-3.5 text-[#716D65] dark:text-[#A8A298]" aria-hidden="true" />
             )}
-            {voiceControlOn ? 'Voice Mic Live' : 'Voice Control'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTtsEnabled((v) => !v)}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-              ttsEnabled
-                ? 'bg-blue-950/50 border-blue-700 text-blue-200 hover:bg-blue-900/50'
-                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            {ttsEnabled ? (
-              <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : (
-              <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            {ttsEnabled ? 'Referee TTS On' : 'Referee TTS Muted'}
+            {focusMode ? 'Exit' : 'Focus'}
           </button>
         </div>
       </div>
 
-      {voiceError && (
-        <div className="rounded-lg bg-rose-950/50 border border-rose-700/70 px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-3">
+      {appSettings.voiceCommandsEnabled && voiceError && (
+        <div
+          className={`rounded-[12px] px-4 py-2.5 text-xs flex items-center justify-between gap-3 border ${
+            voiceStatus === 'starting'
+              ? 'bg-[#32835C]/10 border-[#32835C]/30 text-[#296D4C] dark:text-[#5AD197]'
+              : 'bg-[#C83E35]/10 border-[#C83E35]/35 text-[#C83E35] dark:text-[#F26B61]'
+          }`}
+        >
           <span>{voiceError}</span>
-          <button
-            type="button"
-            onClick={() => setVoiceError(null)}
-            className="text-rose-300 hover:text-white font-semibold"
-          >
-            Dismiss
-          </button>
+          {voiceStatus !== 'starting' && (
+            <button
+              type="button"
+              onClick={() => setVoiceError(null)}
+              className="hover:underline font-semibold"
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       )}
 
-      <div className="grid lg:grid-cols-3 gap-6 items-start">
+      <div className={`grid gap-5 items-start ${!focusMode && showBoutSidebar ? 'lg:grid-cols-[290px_1fr]' : 'grid-cols-1'}`}>
         {/* LEFT PANEL: BOUT SELECTOR */}
-        <section className="rounded-xl bg-[#111827] border border-slate-800 p-5 lg:col-span-1">
-          <div className="pb-3 border-b border-slate-800">
-            <h2 className="text-base font-bold text-white">Select Bout</h2>
-            <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg mt-3">
+        {!focusMode && showBoutSidebar && (
+        <section className="rounded-[16px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-4 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+          <div className="pb-3 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#27251F] dark:text-[#F5F2EB]">Select Bout</h2>
+              {assignedTatami && (
+                <span className="px-2 py-0.5 rounded-[7px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/40 text-[10px] font-bold text-[#8A692B] dark:text-[#DFBE76]">
+                  {assignedTatami}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] mt-3">
               {(
                 [
                   { id: 'pending', label: 'Pending' },
@@ -2455,10 +3443,10 @@ export function ScoreboardView({
                   key={tab.id}
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
-                  className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  className={`flex-1 py-1.5 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap ${
                     statusFilter === tab.id
-                      ? 'bg-slate-700 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] shadow-sm'
+                      : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                   }`}
                 >
                   {tab.label}
@@ -2468,7 +3456,7 @@ export function ScoreboardView({
 
             <div className="relative mt-3">
               <Search
-                className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-3.5 h-3.5 text-[#A09A90] dark:text-[#787268] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
@@ -2476,7 +3464,7 @@ export function ScoreboardView({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter bouts, athletes, divisions..."
-                className="w-full pl-8 pr-3 py-2 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+                className="w-full pl-8 pr-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
               />
             </div>
           </div>
@@ -2489,10 +3477,10 @@ export function ScoreboardView({
                 return (
                   <div
                     key={bout.id}
-                    className={`w-full rounded-lg border transition-colors flex items-stretch ${
+                    className={`w-full rounded-[12px] border transition-colors flex items-stretch ${
                       selected
-                        ? 'bg-blue-950/50 border-blue-600'
-                        : 'bg-slate-900/50 border-slate-800/80 hover:bg-slate-800/70'
+                        ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]'
+                        : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] hover:border-[#D8D0C2]'
                     }`}
                   >
                     <button
@@ -2501,33 +3489,33 @@ export function ScoreboardView({
                       className="flex-1 min-w-0 text-left p-3"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-mono-tabular font-bold text-slate-200">
+                        <span className="text-xs font-mono-tabular font-bold text-[#27251F] dark:text-[#F5F2EB]">
                           Bout {bout.number}
                           {bout.isThirdPlace ? ' · 3rd/4th' : ''}
                         </span>
                         <span
                           className={`text-[11px] font-semibold ${
-                            isKataBout ? 'text-violet-400' : 'text-red-400'
+                            isKataBout ? 'text-[#8A692B] dark:text-[#DFBE76]' : 'text-[#C83E35] dark:text-[#F26B61]'
                           }`}
                         >
                           {isKataBout ? 'Kata' : 'Kumite'}
                         </span>
                       </div>
-                      <div className="text-xs font-semibold text-white mt-1 truncate">
+                      <div className="text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] mt-1 truncate">
                         {bout.aka?.name} vs {bout.ao?.name}
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5 truncate flex items-center gap-1.5">
+                      <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] mt-0.5 truncate flex items-center gap-1.5">
                         <span className="truncate">
                           {bracket.divisionName}
                           {bout.winner ? ` · Winner: ${bout.winner.name}` : ''}
                         </span>
                         {bout.winner && /kiken/i.test(bout.winReason || '') && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/60 text-amber-300 text-[9px] font-extrabold uppercase font-mono-tabular shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-[6px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/40 text-[#9C6C22] dark:text-[#EAB354] text-[9px] font-extrabold uppercase font-mono-tabular shrink-0">
                             KIKEN
                           </span>
                         )}
                         {bout.winner && /shikkaku/i.test(bout.winReason || '') && (
-                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/60 text-rose-300 text-[9px] font-extrabold uppercase font-mono-tabular shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-[6px] bg-[#C83E35]/10 border border-[#C83E35]/35 text-[#C83E35] dark:text-[#F26B61] text-[9px] font-extrabold uppercase font-mono-tabular shrink-0">
                             SHIKKAKU
                           </span>
                         )}
@@ -2539,7 +3527,7 @@ export function ScoreboardView({
                       onClick={() =>
                         announceBoutMatchup(bout, bracket.divisionName, bracket.tatami)
                       }
-                      className="px-2 border-l border-slate-800/80 text-amber-300 hover:text-amber-200 hover:bg-slate-800/70 transition-colors flex items-center justify-center shrink-0"
+                      className="px-2 border-l border-[#EEE9E0] dark:border-[#1B1A17] text-[#8A692B] dark:text-[#DFBE76] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] transition-colors flex items-center justify-center shrink-0"
                       aria-label={`Call out Bout ${bout.number}`}
                     >
                       <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2557,7 +3545,7 @@ export function ScoreboardView({
                             roundLabel: label,
                           });
                         }}
-                        className="px-2.5 border-l border-slate-800/80 text-slate-400 hover:text-blue-300 hover:bg-slate-800/70 rounded-r-lg transition-colors flex items-center justify-center shrink-0"
+                        className="px-2.5 border-l border-[#EEE9E0] dark:border-[#1B1A17] text-[#716D65] dark:text-[#A8A298] hover:text-[#4776AD] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] rounded-r-[12px] transition-colors flex items-center justify-center shrink-0"
                         aria-label={`Open Arena Display for Kata Bout ${bout.number}`}
                       >
                         <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2567,255 +3555,109 @@ export function ScoreboardView({
                 );
               })
             ) : (
-              <div className="py-10 text-center text-xs text-slate-500">
+              <div className="py-10 text-center text-xs text-[#A09A90] dark:text-[#787268]">
                 {allPlayableOrDone.length === 0
-                  ? 'Generate brackets first to schedule bouts.'
+                  ? assignedTatami
+                    ? `No bouts assigned to ${assignedTatami} yet.`
+                    : 'Generate brackets first to schedule bouts.'
                   : 'No bouts match this filter.'}
               </div>
             )}
           </div>
         </section>
+        )}
 
         {/* RIGHT PANEL: LIVE TATAMI CONSOLE */}
-        <section className="lg:col-span-2">
+        <section className="min-w-0">
           {activeEntry && activeEntry.bracket.discipline === 'kumite' ? (
-            <div className="rounded-xl bg-[#111827] border border-slate-800 p-6 space-y-5">
-              {/* BOUT HEADER */}
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap text-xs font-mono-tabular text-slate-400">
+            <div className="rounded-[18px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-5 sm:p-6 space-y-5 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+              {/* COMPACT BOUT HEADER */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298] truncate">
                     <span>
-                      Bout {activeEntry.bout.number} · Kumite ·{' '}
-                      {getBoutRoundLabel(activeEntry.bout, activeEntry.bracket.rounds.length)}
+                      Bout {activeEntry.bout.number}
                     </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{isTeamBout ? `Team ${resolvedTeamSeries ? `${resolvedTeamSeries.bestOf}v${resolvedTeamSeries.bestOf}` : 'Kumite'}` : 'Kumite'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{getBoutRoundLabel(activeEntry.bout, activeEntry.bracket.rounds.length)}</span>
                     {tieBreakRound >= 2 && (
-                      <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/70 text-amber-300 text-[11px] font-extrabold uppercase">
-                        Round {tieBreakRound} · Tie-Break
-                      </span>
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#8A692B] dark:text-[#DFBE76] font-semibold">Round {tieBreakRound}</span>
+                      </>
                     )}
                   </div>
-                  <h2 className="text-lg font-extrabold text-white mt-0.5">
+                  <h2 className="text-lg font-extrabold text-[#27251F] dark:text-[#F5F2EB] mt-0.5 truncate">
                     {activeEntry.bracket.divisionName}
                   </h2>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg">
-                    {[
-                      { label: '1:30', sec: 90 },
-                      { label: '2:00', sec: 120 },
-                      { label: '3:00', sec: 180 },
-                    ].map((preset) => (
-                      <button
-                        key={preset.sec}
-                        type="button"
-                        disabled={timerRunning || isCompleted}
-                        onClick={() => handleDurationPreset(preset.sec)}
-                        className={`px-2.5 py-1 text-xs font-mono-tabular font-semibold rounded transition-colors disabled:opacity-50 ${
-                          durationSeconds === preset.sec
-                            ? 'bg-slate-700 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <form
-                    onSubmit={handleApplyCustomTime}
-                    className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1"
-                  >
-                    <input
-                      type="number"
-                      min={0}
-                      max={59}
-                      disabled={timerRunning || isCompleted}
-                      aria-label="Custom minutes"
-                      value={customMinutes}
-                      onChange={(e) => setCustomMinutes(e.target.value)}
-                      className="w-10 px-1 py-0.5 text-xs font-mono-tabular text-center bg-slate-950 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-40"
-                    />
-                    <span className="text-xs font-mono-tabular text-slate-400">:</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={59}
-                      disabled={timerRunning || isCompleted}
-                      aria-label="Custom seconds"
-                      value={customSeconds}
-                      onChange={(e) => setCustomSeconds(e.target.value)}
-                      className="w-10 px-1 py-0.5 text-xs font-mono-tabular text-center bg-slate-950 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-40"
-                    />
-                    <button
-                      type="submit"
-                      disabled={timerRunning || isCompleted}
-                      className="px-2 py-0.5 text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded transition-colors"
-                    >
-                      Set
-                    </button>
-                  </form>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      announceBoutMatchup(
-                        activeEntry.bout,
-                        activeEntry.bracket.divisionName,
-                        activeEntry.bracket.tatami,
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    Call Out (IN)
-                  </button>
-
-                  {appSettings.arenaWalkoutEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => handleTriggerWalkout(true)}
-                      title="Trigger 4.5s Fight Card Walkout on Arena TV (W)"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-200 bg-amber-950/60 hover:bg-amber-900/60 border border-amber-700/70 rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      <Clapperboard className="w-3.5 h-3.5" aria-hidden="true" />
-                      Walkout (W)
-                    </button>
-                  )}
-
-                  {appSettings.videoReplayEnabled && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          replayBuffer.cameraActive
-                            ? replayBuffer.stopCamera()
-                            : void replayBuffer.startCamera()
-                        }
-                        title={
-                          replayBuffer.cameraActive
-                            ? 'Stop Mat Camera Replay Buffer'
-                            : 'Arm 15s Mat Camera Replay Buffer'
-                        }
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                          replayBuffer.cameraActive
-                            ? 'bg-emerald-950/60 border-emerald-700/80 text-emerald-200 hover:bg-emerald-900/60'
-                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        {replayBuffer.cameraActive ? (
-                          <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                        ) : (
-                          <CameraOff className="w-3.5 h-3.5" aria-hidden="true" />
-                        )}
-                        {replayBuffer.cameraActive
-                          ? `Cam Armed (${replayBuffer.bufferSeconds.toFixed(1)}s)`
-                          : 'Arm Cam'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenReplay(null)}
-                        title="Open Instant Slow-Mo Replay Console (V)"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
-                      >
-                        <Video className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-                        Replay (V)
-                      </button>
-                    </>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setTimelineModalOpen(true)}
-                    title="Optional match clock timeline & timestamp lock / signature"
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                      officialSignOff
-                        ? 'bg-emerald-950/60 border-emerald-600/80 text-emerald-200 hover:bg-emerald-900/60'
-                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                    }`}
-                  >
-                    {officialSignOff ? (
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                    ) : (
-                      <FileSignature className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
-                    )}
-                    {officialSignOff
-                      ? officialSignOff.signatureDataUrl
-                        ? `Signed ✓ (${boutTimeline.length})`
-                        : `Locked ✓ (${boutTimeline.length})`
-                      : `Timeline & Lock (Optional)${boutTimeline.length > 0 ? ` (${boutTimeline.length})` : ''}`}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={manualUpdatingBout}
-                    onClick={() => void handleManualBackupUpdate()}
-                    title="Backup sync: scores update automatically, click to force-save bout state immediately"
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 ${
-                      manualUpdatedRecently
-                        ? 'bg-emerald-950/70 border-emerald-500/80 text-emerald-200'
-                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                    }`}
-                  >
-                    {manualUpdatedRecently ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                    ) : (
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 text-lime-400 ${manualUpdatingBout ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {manualUpdatingBout
-                      ? 'Updating...'
-                      : manualUpdatedRecently
-                        ? 'Updated ✓'
-                        : 'Update Bout'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setKumiteArenaOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-200 bg-blue-950/70 hover:bg-blue-900/70 border border-blue-700/80 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
-                    Arena Display (TV)
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleResetClockAndScores}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    Reset Bout
-                  </button>
+                <div className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298] shrink-0">
+                  {activeEntry.bracket.tatami || 'Tatami 1'}
+                  {pointGap > 0 ? ` · ${pointGap}pt Gap` : ''}
+                  {atoshiBarakuSeconds > 0 ? ` · Atoshi ${atoshiBarakuSeconds}s` : ''}
                 </div>
               </div>
 
-              {/* HANDS-FREE LOW-LATENCY VOICE COMMAND HUD (ONLY WHEN MIC IS LIVE) */}
-              {voiceControlOn && (
-                <div className="rounded-xl bg-emerald-950/25 border border-emerald-700/60 px-4 py-3 space-y-2">
+              {/* HANDS-FREE LOW-LATENCY WKF VOICE COMMAND HUD (ONLY WHEN MIC IS LIVE) */}
+              {appSettings.voiceCommandsEnabled && voiceControlOn && (
+                <div className="rounded-[12px] bg-[#32835C]/8 border border-[#32835C]/30 px-4 py-2.5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          voiceStatus === 'listening'
-                            ? 'bg-emerald-400 animate-ping'
-                            : 'bg-amber-400'
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          trainingCommandId
+                            ? 'bg-[#C83E35] animate-ping'
+                            : localVadSpeaking || micLevel > 18
+                              ? 'bg-[#4BC489] animate-pulse'
+                              : voiceStatus === 'listening'
+                                ? 'bg-[#32835C]'
+                                : 'bg-[#C28A35]'
                         }`}
                       />
-                      <span className="text-xs font-extrabold text-emerald-200 whitespace-nowrap">
-                        {voiceStatus === 'listening'
-                          ? 'Zero-Wait Mic Live'
-                          : 'Warming Mic...'}
+                      <span className="text-xs font-bold text-[#32835C] dark:text-[#4BC489] whitespace-nowrap">
+                        {trainingCommandId
+                          ? 'Recording Sample...'
+                          : voiceStatus === 'listening'
+                            ? appSettings.voiceEngineMode === 'offline'
+                              ? 'Offline Mic Live'
+                              : appSettings.voiceEngineMode === 'local'
+                                ? 'Trained Mic Live'
+                                : appSettings.voiceEngineMode === 'hybrid'
+                                  ? 'Hybrid Mic Live'
+                                  : 'WKF Mic Live'
+                            : 'Loading Mic...'}
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-[11px] font-mono-tabular text-amber-300 whitespace-nowrap">
-                        <Zap className="w-3 h-3" aria-hidden="true" />
-                        Interim Stream
-                      </span>
+
+                      {/* Compact live mic level bar (shown when monitoring stream is active to avoid Speech API contention) */}
+                      {(appSettings.voiceEngineMode !== 'speech' || micSetupOpen) && (
+                        <div
+                          className="h-2 w-14 rounded-full bg-[#D8D0C2]/70 dark:bg-[#242320] overflow-hidden shrink-0"
+                          title={micActiveLabel ? `Active mic: ${micActiveLabel}` : 'Live mic level'}
+                        >
+                          <div
+                            className={`h-full transition-all duration-75 ${
+                              micLevel > 75
+                                ? 'bg-[#C83E35]'
+                                : micLevel > 14
+                                  ? 'bg-[#32835C]'
+                                  : 'bg-[#8C887E]'
+                            }`}
+                            style={{ width: `${Math.max(4, Math.min(100, micLevel))}%` }}
+                          />
+                        </div>
+                      )}
+
                       {voiceInterimText && (
-                        <span className="text-xs text-slate-300 truncate max-w-[260px]">
+                        <span
+                          className={`text-xs truncate max-w-[240px] ${
+                            voiceLastMatched
+                              ? 'text-[#32835C] dark:text-[#4BC489] font-semibold'
+                              : 'text-[#27251F] dark:text-[#F5F2EB]'
+                          }`}
+                        >
                           &ldquo;{voiceInterimText}&rdquo;
                         </span>
                       )}
@@ -2824,15 +3666,16 @@ export function ScoreboardView({
                     <div className="flex items-center gap-2 flex-wrap">
                       {lastVoiceEvent && (
                         <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono-tabular font-bold border ${
+                          className={`text-xs font-mono-tabular font-bold ${
                             lastVoiceEvent.side === 'aka'
-                              ? 'bg-red-950/70 border-red-600/70 text-red-200'
+                              ? 'text-[#C83E35] dark:text-[#F26B61]'
                               : lastVoiceEvent.side === 'ao'
-                                ? 'bg-blue-950/70 border-blue-600/70 text-blue-200'
-                                : 'bg-slate-900 border-slate-700 text-emerald-200'
+                                ? 'text-[#2861CE] dark:text-[#6CA2FF]'
+                                : 'text-[#32835C] dark:text-[#4BC489]'
                           }`}
                         >
                           {lastVoiceEvent.label} · {lastVoiceEvent.latencyMs}ms
+                          {lastVoiceEvent.source === 'local' ? ' (Local)' : ''}
                         </span>
                       )}
 
@@ -2840,125 +3683,81 @@ export function ScoreboardView({
                         type="button"
                         disabled={voiceUndoCount === 0}
                         onClick={executeVoiceUndo}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 disabled:opacity-40 transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-40 transition-colors"
                       >
                         <Undo2 className="w-3 h-3" aria-hidden="true" />
-                        Undo
+                        Torimasen
                       </button>
 
-                      <select
-                        aria-label="Voice recognition accent"
-                        value={appSettings.voiceControlLocale}
-                        onChange={(e) => {
-                          const nextLocale = e.target.value as VoiceControlLocale;
-                          const nextSettings = { ...appSettings, voiceControlLocale: nextLocale };
-                          setAppSettings(nextSettings);
-                          saveAppSettings(nextSettings);
-                        }}
-                        className="px-2 py-1 text-[11px] font-mono-tabular bg-slate-950 border border-slate-700 rounded-md text-slate-200 focus:outline-none focus:border-emerald-500"
+                      <button
+                        type="button"
+                        onClick={() => setMicSetupOpen((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-[8px] border transition-colors ${
+                          micSetupOpen
+                            ? 'bg-[#32835C] text-white border-[#32835C]'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB]'
+                        }`}
                       >
-                        <option value="en-IN">EN-IN</option>
-                        <option value="en-US">EN-US</option>
-                        <option value="ja-JP">JA-JP</option>
-                      </select>
+                        {micSetupOpen ? 'Hide Mic Setup' : 'Mic Setup'}
+                      </button>
                     </div>
                   </div>
 
-                  <div className="text-[11px] text-slate-400 font-mono-tabular">
-                    Say: <span className="text-slate-200">&ldquo;Hajime&rdquo;</span> ·{' '}
-                    <span className="text-slate-200">&ldquo;Yame&rdquo;</span> ·{' '}
-                    <span className="text-red-300">&ldquo;Aka Ippon / Waza / Yuko / Chui / Senshu&rdquo;</span> ·{' '}
-                    <span className="text-blue-300">&ldquo;Ao Ippon / Waza / Yuko / Chui / Senshu&rdquo;</span> ·{' '}
-                    <span className="text-amber-300">&ldquo;Undo&rdquo;</span>
+                  {micSetupOpen && (
+                    <VoiceMicSetupPanel
+                      compact
+                      selectedMicId={appSettings.selectedMicId}
+                      locale={appSettings.voiceControlLocale}
+                      engineMode={appSettings.voiceEngineMode}
+                      micLevel={micLevel}
+                      micActiveLabel={micActiveLabel}
+                      micFellBack={micFellBack}
+                      isListening={voiceStatus === 'listening'}
+                      trainingCommandId={trainingCommandId}
+                      trainingNotice={trainingNotice}
+                      onSelectMic={(deviceId) => {
+                        const nextSettings = { ...appSettings, selectedMicId: deviceId };
+                        setAppSettings(nextSettings);
+                        saveAppSettings(nextSettings);
+                      }}
+                      onSelectLocale={(nextLocale) => {
+                        const nextSettings = { ...appSettings, voiceControlLocale: nextLocale };
+                        setAppSettings(nextSettings);
+                        saveAppSettings(nextSettings);
+                      }}
+                      onSelectEngineMode={(nextMode) => {
+                        const nextSettings = { ...appSettings, voiceEngineMode: nextMode };
+                        setAppSettings(nextSettings);
+                        saveAppSettings(nextSettings);
+                      }}
+                      onStartTraining={(cmdId) => {
+                        setTrainingNotice(null);
+                        setTrainingCommandId(cmdId);
+                        localDspRef.current?.startTraining(cmdId);
+                      }}
+                      onCancelTraining={() => {
+                        setTrainingCommandId(null);
+                        localDspRef.current?.cancelTraining();
+                      }}
+                      onTemplatesChanged={() => {
+                        localDspRef.current?.reloadTemplates();
+                      }}
+                    />
+                  )}
+
+                  <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] font-mono-tabular">
+                    WKF Commands: Hajime · Tsuzukete Hajime · Yame · Sore Made · Aka/Ao Ippon · Waza-ari · Yuko · Chui · Mubobi · Jogai · Senshu · Torimasen
                   </div>
                 </div>
               )}
 
-              {/* MATCH RULES CONFIGURATION STRIP: POINT GAP & ATOSHI BARAKU */}
-              <div className="grid sm:grid-cols-2 gap-4 pb-4 border-b border-slate-800">
-                {/* Point Gap Rule */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-300">Point Gap Rule</span>
-                  <div className="flex items-center gap-1.5">
-                    <div className="flex items-center gap-0.5 p-0.5 bg-slate-900 border border-slate-800 rounded-lg">
-                      {[6, 8, 10, 0].map((val) => (
-                        <button
-                          key={val}
-                          type="button"
-                          disabled={isCompleted}
-                          onClick={() => void handlePointGapUpdate(val)}
-                          className={`px-2 py-1 text-xs font-mono-tabular font-semibold rounded transition-colors disabled:opacity-40 ${
-                            pointGap === val
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {val === 0 ? 'Off' : `${val}`}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      type="number"
-                      min={0}
-                      max={99}
-                      disabled={isCompleted}
-                      aria-label="Custom point gap"
-                      value={customPointGapInput}
-                      onChange={(e) => {
-                        setCustomPointGapInput(e.target.value);
-                        const parsed = parseInt(e.target.value, 10);
-                        if (!Number.isNaN(parsed)) {
-                          void handlePointGapUpdate(parsed);
-                        }
-                      }}
-                      className="w-14 px-2 py-1 text-xs font-mono-tabular text-center bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-40"
-                    />
-                  </div>
-                </div>
-
-                {/* Atoshi Baraku Threshold */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-300">Atoshi Baraku</span>
-                  <div className="flex items-center gap-1.5">
-                    <div className="flex items-center gap-0.5 p-0.5 bg-slate-900 border border-slate-800 rounded-lg">
-                      {[10, 15, 20, 30, 0].map((sec) => (
-                        <button
-                          key={sec}
-                          type="button"
-                          disabled={isCompleted}
-                          onClick={() => void handleAtoshiBarakuUpdate(sec)}
-                          className={`px-2 py-1 text-xs font-mono-tabular font-semibold rounded transition-colors disabled:opacity-40 ${
-                            atoshiBarakuSeconds === sec
-                              ? 'bg-amber-500 text-slate-950'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {sec === 0 ? 'Off' : `${sec}s`}
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playAtoshiBarakuBeep();
-                        speakRefereeCommand('Atoshi Baraku', ttsEnabled);
-                      }}
-                      title="Test Atoshi Baraku beep"
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition-colors"
-                    >
-                      <Bell className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
               {tieBreakNotice && !isCompleted && (
-                <div className="flex items-center justify-between gap-3 rounded-lg bg-amber-950/40 border border-amber-500/60 px-4 py-2.5 text-xs text-amber-200">
+                <div className="flex items-center justify-between gap-3 rounded-[12px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/45 px-4 py-2.5 text-xs text-[#9C6C22] dark:text-[#EAB354]">
                   <span>{tieBreakNotice}</span>
                   <button
                     type="button"
                     onClick={() => setTieBreakNotice(null)}
-                    className="text-amber-300 hover:text-white font-semibold shrink-0"
+                    className="text-[#8A692B] dark:text-[#DFBE76] hover:underline font-semibold shrink-0"
                   >
                     Dismiss
                   </button>
@@ -2984,30 +3783,28 @@ export function ScoreboardView({
                       return (
                         <div
                           key={req.id}
-                          className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-lg ${
-                            isAka
-                              ? 'bg-red-950/60 border-red-500 text-red-100'
-                              : 'bg-blue-950/60 border-blue-500 text-blue-100'
+                          className={`rounded-[12px] border p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-sm bg-[#FFFFFF] dark:bg-[#161616] ${
+                            isAka ? 'border-[#C83E35]' : 'border-[#2861CE]'
                           }`}
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap text-xs">
                               <span
-                                className={`px-2 py-0.5 rounded font-mono-tabular font-black uppercase ${
-                                  isAka ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'
+                                className={`px-2 py-0.5 rounded-[6px] font-mono-tabular font-black uppercase text-white ${
+                                  isAka ? 'bg-[#C83E35]' : 'bg-[#2861CE]'
                                 }`}
                               >
                                 {req.side.toUpperCase()} COACH
                               </span>
-                              <span className="font-extrabold tracking-wide text-amber-300">
+                              <span className="font-extrabold tracking-wide text-[#9C6C22] dark:text-[#EAB354]">
                                 {typeLabel}
                               </span>
-                              <span className="text-[11px] opacity-80">
+                              <span className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                                 · {req.tatami}
                                 {req.dojo ? ` · ${req.dojo}` : ''}
                               </span>
                             </div>
-                            <div className="text-xs opacity-90 mt-1">
+                            <div className="text-xs text-[#27251F] dark:text-[#F5F2EB] mt-1">
                               {req.coachName}
                               {req.note ? ` — "${req.note}"` : ''}
                             </div>
@@ -3017,7 +3814,7 @@ export function ScoreboardView({
                             <button
                               type="button"
                               onClick={() => void handleRespondCoachRequest(req, 'accept')}
-                              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition-colors"
+                              className="px-3 py-1.5 rounded-[8px] bg-[#32835C] hover:bg-[#296D4C] text-white text-xs font-extrabold transition-colors"
                             >
                               {req.type === 'vr'
                                 ? 'Open VR Replay'
@@ -3030,7 +3827,7 @@ export function ScoreboardView({
                             <button
                               type="button"
                               onClick={() => void handleRespondCoachRequest(req, 'reject')}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 transition-colors"
+                              className="px-2.5 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] text-xs font-semibold text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] transition-colors"
                             >
                               Decline
                             </button>
@@ -3042,35 +3839,49 @@ export function ScoreboardView({
                 );
               })()}
 
-              {/* 5-TABLET CORNER JUDGE KEYPADS & 2-SECOND SYNC RULE STRIP */}
-              {appSettings.judgeKeypadsEnabled && (
-                <div className="rounded-xl bg-slate-950/80 border border-violet-700/50 px-4 py-3 space-y-2.5">
+              {/* 5-TABLET CORNER JUDGE KEYPADS & LIVE SIGNAL STRIP */}
+              {(() => {
+                const activeMatHanteiVotes = judgeHanteiVotes.filter(
+                  (v) =>
+                    (!v.boutId || v.boutId.startsWith('mat_') || v.boutId === activeEntry.bout.id) &&
+                    (!activeEntry.bracket.tatami ||
+                      normalizeMatNumber(v.tatami) === normalizeMatNumber(activeEntry.bracket.tatami)),
+                );
+                const hanteiAkaCount = activeMatHanteiVotes.filter((v) => v.side === 'aka').length;
+                const hanteiAoCount = activeMatHanteiVotes.filter((v) => v.side === 'ao').length;
+                const showJudgePanel =
+                  appSettings.judgeKeypadsEnabled ||
+                  pendingConsensusProposals.length > 0 ||
+                  pendingJudgeCalls.length > 0 ||
+                  activeMatHanteiVotes.length > 0;
+                if (!showJudgePanel) return null;
+                return (
+                <div className="rounded-[12px] bg-[#0C0D10] border border-[#D4AF37]/25 px-4 py-3 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Tablet className="w-4 h-4 text-violet-400 shrink-0" aria-hidden="true" />
-                      <span className="text-xs font-extrabold text-white">
+                      <Tablet className="w-4 h-4 text-[#D4AF37] shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-extrabold text-[#F5F2EB]">
                         5-Judge Corner Keypads
                       </span>
+                      {appSettings.twoSecondSyncRuleEnabled ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[10px] font-extrabold border bg-[#1C1810] border-[#D4AF37]/50 text-[#D4AF37]">
+                          <Zap className="w-3 h-3" aria-hidden="true" />
+                          WKF Yame Pause + Beep (2s)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[10px] font-extrabold border bg-[#14161B] border-[#D4AF37]/40 text-[#D4AF37]">
+                          <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                          Operator Confirm Required
+                        </span>
+                      )}
                       <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold border ${
-                          appSettings.twoSecondSyncRuleEnabled
-                            ? 'bg-emerald-950/70 border-emerald-500/70 text-emerald-300'
-                            : 'bg-slate-900 border-slate-700 text-slate-400'
-                        }`}
-                      >
-                        <Zap className="w-3 h-3" aria-hidden="true" />
-                        {appSettings.twoSecondSyncRuleEnabled
-                          ? '2-Second Sync Rule ON'
-                          : '2-Second Sync OFF (Display Only)'}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono-tabular px-1.5 py-0.5 rounded ${
+                        className={`text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-[6px] font-semibold ${
                           judgeWsConnected
-                            ? 'bg-blue-950/70 text-blue-300'
-                            : 'bg-amber-950/70 text-amber-300'
+                            ? 'bg-[#0E2118] text-[#5AD197] border border-[#32835C]/30'
+                            : 'bg-[#1C1810] text-[#EAB354] border border-[#D4AF37]/25'
                         }`}
                       >
-                        {judgeWsConnected ? 'WS Live' : 'Polling'}
+                        {judgeWsConnected ? 'Cloud Live' : 'Offline'}
                       </span>
                     </div>
 
@@ -3078,16 +3889,34 @@ export function ScoreboardView({
                       <button
                         type="button"
                         onClick={() => onOpenJudgeQr?.(activeEntry.bracket.tatami ?? null)}
-                        className="px-2.5 py-1 rounded bg-violet-950/70 hover:bg-violet-900/70 border border-violet-700/70 text-[11px] font-bold text-violet-200 transition-colors"
+                        className="px-2.5 py-1 rounded-[8px] bg-[#14161B] hover:bg-[#1E2028] border border-[#D4AF37]/45 text-[11px] font-bold text-[#D4AF37] transition-colors"
                       >
                         Pair Tablets (QR)
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          void clearServerJudgeBoutInputs({ boutId: activeEntry.bout.id })
-                        }
-                        className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-300 transition-colors"
+                        onClick={() => {
+                          const wsUid = resolveWorkspaceUid(auth.currentUser?.uid);
+                          if (!wsUid) return;
+                          judgeSessionFloorMsRef.current = Date.now();
+                          pausedJudgeTapIdsRef.current.clear();
+                          processedConsensusIdsRef.current.clear();
+                          consumedJudgeInputKeysRef.current.clear();
+                          lastConsensusClusterRef.current.clear();
+                          setDismissedJudgeCallKeys(new Set());
+                          setPendingConsensusProposals([]);
+                          setRawJudgeDocs([]);
+                          setJudgeTaps([]);
+                          setJudgeHanteiVotes([]);
+                          setJudgeConsensusBanner(null);
+                          void clearFirestoreJudgeScoresForMat(
+                            wsUid,
+                            getActiveCloudTournamentId(),
+                            activeEntry.bracket.tatami,
+                            rawJudgeDocs,
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded-[8px] bg-[#14161B] hover:bg-[#1E2028] border border-[#2C2E36] text-[11px] font-semibold text-[#A8A298] hover:text-[#F5F2EB] transition-colors"
                       >
                         Clear Signals
                       </button>
@@ -3095,75 +3924,255 @@ export function ScoreboardView({
                   </div>
 
                   {judgeConsensusBanner && (
-                    <div className="rounded-lg bg-emerald-500/20 border border-emerald-400 px-3 py-1.5 text-xs font-extrabold text-emerald-200 flex items-center gap-2">
-                      <Zap className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <div className="rounded-[8px] bg-[#D4AF37]/12 border border-[#D4AF37]/45 px-3 py-1.5 text-xs font-extrabold text-[#D4AF37] flex items-center gap-2">
+                      <Zap className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
                       <span>{judgeConsensusBanner}</span>
                     </div>
                   )}
 
+                  {/* Pending Judge Calls & Consensus awaiting explicit Operator Confirmation */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#A8A298]">
+                      <span>
+                        Pending Judge Calls (
+                        {pendingConsensusProposals.length + pendingJudgeCalls.length})
+                      </span>
+                      {(pendingConsensusProposals.length > 0 || pendingJudgeCalls.length > 0) &&
+                        !isCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingConsensusProposals([]);
+                              setDismissedJudgeCallKeys((prev) => {
+                                const next = new Set(prev);
+                                pendingJudgeCalls.forEach((c) => {
+                                  consumedJudgeInputKeysRef.current.add(c.key);
+                                  next.add(c.key);
+                                });
+                                return next;
+                              });
+                            }}
+                            className="text-[10px] font-semibold text-[#A8A298] hover:text-[#F5F2EB] underline underline-offset-2"
+                          >
+                            Dismiss All
+                          </button>
+                        )}
+                    </div>
+
+                    {pendingConsensusProposals.length === 0 && pendingJudgeCalls.length === 0 ? (
+                      <div className="rounded-[8px] bg-[#14161B] border border-[#23262F] px-3 py-2 text-[11px] text-[#7D7870]">
+                        {appSettings.twoSecondSyncRuleEnabled
+                          ? 'No pending judge calls. 2+ same-side Kumite taps pause the clock, sound the Yame buzzer, and propose the higher point value for confirmation — points are never added automatically.'
+                          : 'No pending remote judge calls. 2+ same-side judges stop the clock and prompt confirmation with the higher point value.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {pendingConsensusProposals.map((proposal) => {
+                          const isAka = proposal.side === 'aka';
+                          return (
+                            <div
+                              key={proposal.key}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[#1C1810] border-2 border-[#D4AF37] px-3 py-2.5 shadow-[0_0_20px_rgba(212,175,55,0.2)]"
+                            >
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-[#D4AF37]/20 border border-[#D4AF37]/60 text-[10px] font-extrabold text-[#D4AF37]">
+                                  <Zap className="w-2.5 h-2.5" aria-hidden="true" />
+                                  Yame Consensus
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-[5px] text-[10px] font-extrabold uppercase tracking-wide text-white ${
+                                    isAka ? 'bg-[#DC2626]' : 'bg-[#2563EB]'
+                                  }`}
+                                >
+                                  {isAka ? 'AKA' : 'AO'}
+                                </span>
+                                <span className="text-xs font-black text-[#F5F2EB] font-mono-tabular">
+                                  {isAka ? 'AKA' : 'AO'} {proposal.callLabel}
+                                  {proposal.breakdownText ? ` (${proposal.breakdownText})` : ''}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isCompleted || timerRunning}
+                                  onClick={() => void confirmConsensusProposal(proposal)}
+                                  className="px-3 py-1.5 rounded-[7px] bg-[#D4AF37] hover:bg-[#E2C153] disabled:opacity-40 text-[11px] font-black text-[#0C0D10] transition-colors"
+                                >
+                                  Confirm (+{proposal.points})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => dismissConsensusProposal(proposal.key)}
+                                  className="px-2.5 py-1.5 rounded-[7px] bg-[#0C0D10] hover:bg-[#1E212B] border border-[#303340] text-[11px] font-semibold text-[#A8A298] hover:text-[#F5F2EB] transition-colors"
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {pendingJudgeCalls.map((call) => {
+                          const isAka = call.side === 'aka';
+                          const hasConsensus = call.consensusSlots.length >= 2;
+                          return (
+                            <div
+                              key={call.key}
+                              className={`flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[#14161B] border px-3 py-2 ${
+                                hasConsensus ? 'border-[#D4AF37]/70' : 'border-[#272A34]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-1.5 py-0.5 rounded-[5px] bg-[#0C0D10] border border-[#2E313C] text-[10px] font-mono-tabular font-extrabold text-[#F5F2EB]">
+                                  J{call.judgeId}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-[5px] text-[10px] font-extrabold uppercase tracking-wide text-white ${
+                                    isAka ? 'bg-[#DC2626]' : 'bg-[#2563EB]'
+                                  }`}
+                                >
+                                  {isAka ? 'AKA' : 'AO'}
+                                </span>
+                                <span className="text-xs font-black text-[#F5F2EB] font-mono-tabular">
+                                  {call.callLabel}
+                                </span>
+                                {hasConsensus && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-[#D4AF37]/15 border border-[#D4AF37]/45 text-[10px] font-extrabold text-[#D4AF37]">
+                                    <Zap className="w-2.5 h-2.5" aria-hidden="true" />
+                                    2+ Agree (J{call.consensusSlots.join('+J')})
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isCompleted || (!call.isPenalty && timerRunning)}
+                                  onClick={() => void confirmApplyJudgeCall(call)}
+                                  className="px-2.5 py-1 rounded-[7px] bg-[#D4AF37] hover:bg-[#E2C153] disabled:opacity-40 text-[11px] font-black text-[#0C0D10] transition-colors"
+                                >
+                                  Confirm / Apply
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => dismissJudgeCall(call.key)}
+                                  className="px-2.5 py-1 rounded-[7px] bg-[#0C0D10] hover:bg-[#1E212B] border border-[#303340] text-[11px] font-semibold text-[#A8A298] hover:text-[#F5F2EB] transition-colors"
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {activeMatHanteiVotes.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[#14161B] border border-[#D4AF37]/40 px-3 py-1.5 text-[11px]">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-extrabold text-[#D4AF37] uppercase tracking-wider text-[10px]">
+                          Hantei Votes ({activeMatHanteiVotes.length}/5)
+                        </span>
+                        <span className="font-mono-tabular font-black text-[#FCA5A5]">
+                          AKA {hanteiAkaCount}
+                        </span>
+                        <span className="text-[#4B5563]">·</span>
+                        <span className="font-mono-tabular font-black text-[#93C5FD]">
+                          AO {hanteiAoCount}
+                        </span>
+                      </div>
+                      {!isCompleted && (
+                        <button
+                          type="button"
+                          onClick={() => setShowHanteiModal(true)}
+                          className="px-2.5 py-0.5 rounded-[6px] bg-[#D4AF37] hover:bg-[#E2C153] text-[#0C0D10] font-black text-[10px] transition-colors"
+                        >
+                          Review Hantei
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Live 5-Judge Slot Status Row (Strict 2-second expiry for points; Hantei shown until cleared) */}
                   <div className="grid grid-cols-5 gap-2">
                     {([1, 2, 3, 4, 5] as const).map((slot) => {
-                      const latestTap = judgeTaps.find(
-                        (t) =>
-                          t.judgeSlot === slot &&
-                          (!t.boutId || t.boutId === activeEntry.bout.id) &&
-                          Date.now() - t.createdAt < 5000,
-                      );
+                      const latestCall = pendingJudgeCalls.find((c) => c.judgeId === slot);
+                      const fallbackTap = !latestCall
+                        ? judgeTaps.find(
+                            (t) =>
+                              t.judgeSlot === slot &&
+                              (!t.boutId || t.boutId.startsWith('mat_') || t.boutId === activeEntry.bout.id) &&
+                              isJudgeInputActive(t.createdAt, judgeClockMs, JUDGE_INPUT_EXPIRY_MS),
+                          )
+                        : null;
+                      const hanteiVote =
+                        !latestCall && !fallbackTap
+                          ? activeMatHanteiVotes.find((v) => v.judgeSlot === slot)
+                          : null;
+                      const side = latestCall?.side ?? fallbackTap?.side ?? hanteiVote?.side ?? null;
+                      const label = latestCall
+                        ? `${latestCall.side.toUpperCase()} ${latestCall.callLabel}`
+                        : fallbackTap
+                          ? `${fallbackTap.side.toUpperCase()} +${fallbackTap.points}`
+                          : hanteiVote
+                            ? `Hantei ${hanteiVote.side.toUpperCase()}`
+                            : 'Idle';
                       return (
                         <div
                           key={slot}
-                          className={`rounded-lg border px-2 py-1.5 text-center transition-colors ${
-                            latestTap
-                              ? latestTap.side === 'aka'
-                                ? 'bg-red-950/70 border-red-500 text-red-100'
-                                : 'bg-blue-950/70 border-blue-500 text-blue-100'
-                              : 'bg-slate-900/60 border-slate-800 text-slate-400'
+                          className={`rounded-[8px] border px-2 py-1.5 text-center transition-colors ${
+                            side === 'aka'
+                              ? 'bg-[#DC2626]/20 border-[#DC2626]/70 text-[#FCA5A5]'
+                              : side === 'ao'
+                                ? 'bg-[#2563EB]/20 border-[#2563EB]/70 text-[#93C5FD]'
+                                : 'bg-[#14161B] border-[#23262F] text-[#7D7870]'
                           }`}
                         >
                           <div className="text-[10px] font-mono-tabular font-extrabold">
                             {slot === 5 ? 'Shushin (J5)' : `Judge ${slot}`}
                           </div>
-                          <div className="text-[11px] font-black mt-0.5 font-mono-tabular truncate">
-                            {latestTap
-                              ? `${latestTap.side.toUpperCase()} +${latestTap.points}`
-                              : 'Idle'}
+                          <div className="text-[10px] font-black mt-0.5 font-mono-tabular truncate">
+                            {label}
                           </div>
                         </div>
                       );
                     })}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {isCompleted && activeEntry.bout.winner && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-950/30 border border-amber-500/40 px-4 py-3">
-                  <div className="flex items-center gap-2.5 text-sm font-bold text-amber-300 flex-wrap">
-                    <Trophy className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/45 px-4 py-3">
+                  <div className="flex items-center gap-2.5 text-sm font-bold text-[#8A692B] dark:text-[#DFBE76] flex-wrap">
+                    <Trophy className="w-4 h-4 text-[#B9954D] dark:text-[#D9B76E] shrink-0" aria-hidden="true" />
                     <span>
                       Winner: {activeEntry.bout.winner.name} ({activeEntry.bout.winReason || 'Decision'})
                     </span>
                     {/kiken/i.test(activeEntry.bout.winReason || '') && (
-                      <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[11px] font-extrabold uppercase font-mono-tabular">
+                      <span className="px-2 py-0.5 rounded-[6px] bg-[#C28A35] text-white text-[11px] font-extrabold uppercase font-mono-tabular">
                         KIKEN
                       </span>
                     )}
                     {/shikkaku/i.test(activeEntry.bout.winReason || '') && (
-                      <span className="px-2 py-0.5 rounded bg-rose-500 text-white text-[11px] font-extrabold uppercase font-mono-tabular">
+                      <span className="px-2 py-0.5 rounded-[6px] bg-[#C83E35] text-white text-[11px] font-extrabold uppercase font-mono-tabular">
                         SHIKKAKU
                       </span>
                     )}
                   </div>
                   <div className="flex items-center gap-3 flex-wrap">
-                    <span className="text-xs font-mono-tabular text-amber-200/80">
+                    <span className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
                       Final {akaScore} - {aoScore}
                     </span>
                     <button
                       type="button"
                       onClick={() => setTimelineModalOpen(true)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-colors ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-extrabold border transition-colors ${
                         officialSignOff
-                          ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400 text-white'
-                          : 'bg-amber-400 hover:bg-amber-300 border-amber-300 text-slate-950'
+                          ? 'bg-[#32835C] hover:bg-[#296D4C] border-[#32835C] text-white'
+                          : 'bg-[#B9954D] hover:bg-[#A7833D] border-[#B9954D] text-white'
                       }`}
                     >
                       {officialSignOff ? (
@@ -3181,93 +4190,343 @@ export function ScoreboardView({
                 </div>
               )}
 
-              {/* AKA vs AO PANELS */}
-              <div className="grid sm:grid-cols-2 gap-5">
-                {/* AKA PANEL */}
+              {/* TEAM KUMITE BEST-OF SERIES CONSOLE */}
+              {isTeamKumiteSeries && resolvedTeamSeries && (() => {
+                const clinchTarget = Math.ceil(resolvedTeamSeries.bestOf / 2);
+                const clinchedSide: BoutSide | null =
+                  resolvedTeamSeries.akaTeamWins >= clinchTarget
+                    ? 'aka'
+                    : resolvedTeamSeries.aoTeamWins >= clinchTarget
+                      ? 'ao'
+                      : null;
+                const akaRoster = activeEntry.bout.aka?.teamMembers ?? [];
+                const aoRoster = activeEntry.bout.ao?.teamMembers ?? [];
+                const akaTotalPoints = resolvedTeamSeries.subBouts.reduce((sum, sb) => sum + (sb.akaScore ?? 0), 0);
+                const aoTotalPoints = resolvedTeamSeries.subBouts.reduce((sum, sb) => sum + (sb.aoScore ?? 0), 0);
+                const seriesCompleteTied =
+                  resolvedTeamSeries.subBouts.length >= resolvedTeamSeries.bestOf &&
+                  resolvedTeamSeries.akaTeamWins === resolvedTeamSeries.aoTeamWins;
+                const tiebreakLeader: BoutSide | null =
+                  seriesCompleteTied && akaTotalPoints !== aoTotalPoints
+                    ? akaTotalPoints > aoTotalPoints
+                      ? 'aka'
+                      : 'ao'
+                    : null;
+
+                return (
+                  <div className="rounded-[14px] bg-[#F7F4ED] dark:bg-[#14161B] border border-[#D4AF37]/45 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#8A692B] dark:text-[#D4AF37]">
+                          <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                          Team Kumite Series
+                        </span>
+                        <div className="inline-flex items-center gap-1 rounded-[8px] bg-[#FFFFFF] dark:bg-[#0C0D10] border border-[#D8D0C2] dark:border-[#262A33] p-0.5">
+                          {([3, 5] as const).map((bo) => (
+                            <button
+                              key={bo}
+                              type="button"
+                              disabled={isCompleted || resolvedTeamSeries.subBouts.length > 0}
+                              onClick={() => void handleUpdateTeamSeriesConfig({ bestOf: bo })}
+                              className={`px-2 py-0.5 rounded-[6px] text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                                resolvedTeamSeries.bestOf === bo
+                                  ? 'bg-[#D4AF37] text-[#0C0D10]'
+                                  : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
+                              }`}
+                            >
+                              Best of {bo}
+                            </button>
+                          ))}
+                        </div>
+                        <span className="text-xs font-mono-tabular font-bold text-[#27251F] dark:text-[#F5F2EB]">
+                          Sub-Bout #{resolvedTeamSeries.currentBoutIndex}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 font-mono-tabular text-sm font-black">
+                        <span className="px-2.5 py-1 rounded-[8px] bg-[#C83E35]/15 border border-[#C83E35]/40 text-[#C83E35] dark:text-[#FCA5A5]">
+                          AKA {resolvedTeamSeries.akaTeamWins}
+                        </span>
+                        <span className="text-[#716D65] dark:text-[#9CA3AF] text-xs">-</span>
+                        <span className="px-2.5 py-1 rounded-[8px] bg-[#2861CE]/15 border border-[#2861CE]/40 text-[#2861CE] dark:text-[#93C5FD]">
+                          {resolvedTeamSeries.aoTeamWins} AO
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#C83E35] dark:text-[#F26B61] mb-1">
+                          Active AKA Fighter
+                        </label>
+                        {akaRoster.length > 0 ? (
+                          <select
+                            disabled={isCompleted}
+                            value={resolvedTeamSeries.akaActiveFighter ?? ''}
+                            onChange={(e) =>
+                              void handleUpdateTeamSeriesConfig({ akaActiveFighter: e.target.value })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#0C0D10] border border-[#D8D0C2] dark:border-[#262A33] text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB]"
+                          >
+                            <option value="">Select AKA Fighter</option>
+                            {akaRoster.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            disabled={isCompleted}
+                            value={resolvedTeamSeries.akaActiveFighter ?? ''}
+                            onChange={(e) =>
+                              void handleUpdateTeamSeriesConfig({ akaActiveFighter: e.target.value })
+                            }
+                            placeholder="Optional: AKA fighter name"
+                            className="w-full px-2.5 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#0C0D10] border border-[#D8D0C2] dark:border-[#262A33] text-xs text-[#27251F] dark:text-[#F5F2EB]"
+                          />
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#2861CE] dark:text-[#6CA2FF] mb-1">
+                          Active AO Fighter
+                        </label>
+                        {aoRoster.length > 0 ? (
+                          <select
+                            disabled={isCompleted}
+                            value={resolvedTeamSeries.aoActiveFighter ?? ''}
+                            onChange={(e) =>
+                              void handleUpdateTeamSeriesConfig({ aoActiveFighter: e.target.value })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#0C0D10] border border-[#D8D0C2] dark:border-[#262A33] text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB]"
+                          >
+                            <option value="">Select AO Fighter</option>
+                            {aoRoster.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            disabled={isCompleted}
+                            value={resolvedTeamSeries.aoActiveFighter ?? ''}
+                            onChange={(e) =>
+                              void handleUpdateTeamSeriesConfig({ aoActiveFighter: e.target.value })
+                            }
+                            placeholder="Optional: AO fighter name"
+                            className="w-full px-2.5 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#0C0D10] border border-[#D8D0C2] dark:border-[#262A33] text-xs text-[#27251F] dark:text-[#F5F2EB]"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {resolvedTeamSeries.subBouts.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {resolvedTeamSeries.subBouts.map((sb) => (
+                            <span
+                              key={sb.index}
+                              title={`${sb.akaFighter || 'AKA'} vs ${sb.aoFighter || 'AO'} · ${sb.reason || ''}`}
+                              className={`px-2 py-1 rounded-[7px] text-[10px] font-mono-tabular font-bold border ${
+                                sb.winnerSide === 'aka'
+                                  ? 'bg-[#C83E35]/15 border-[#C83E35]/40 text-[#C83E35] dark:text-[#FCA5A5]'
+                                  : sb.winnerSide === 'ao'
+                                    ? 'bg-[#2861CE]/15 border-[#2861CE]/40 text-[#2861CE] dark:text-[#93C5FD]'
+                                    : 'bg-[#FFFFFF] dark:bg-[#0C0D10] border-[#D8D0C2] dark:border-[#262A33] text-[#716D65] dark:text-[#A8A298]'
+                              }`}
+                            >
+                              #{sb.index}:{' '}
+                              {sb.winnerSide === 'draw'
+                                ? `Draw (${sb.akaScore}-${sb.aoScore})`
+                                : `${sb.winnerSide?.toUpperCase()} (${sb.akaScore}-${sb.aoScore})`}
+                            </span>
+                          ))}
+                          <span className="text-[10px] font-mono-tabular text-[#716D65] dark:text-[#9CA3AF] ml-1">
+                            Total Pts: {akaTotalPoints} - {aoTotalPoints}
+                          </span>
+                        </div>
+
+                        {!isCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => void handleUndoLastTeamSubBout()}
+                            className="px-2 py-1 rounded-[7px] text-[10px] font-semibold text-[#716D65] dark:text-[#A8A298] hover:text-[#C83E35] dark:hover:text-[#F26B61] border border-[#D8D0C2] dark:border-[#262A33] bg-[#FFFFFF] dark:bg-[#0C0D10] transition-colors whitespace-nowrap"
+                          >
+                            Undo Last
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {seriesCompleteTied && !isCompleted && (
+                      <div className="rounded-[9px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#D4AF37]/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-[#6E531F] dark:text-[#DFBE76]">
+                          Series Tied ({resolvedTeamSeries.akaTeamWins}-{resolvedTeamSeries.aoTeamWins}) · Cumulative Points: AKA {akaTotalPoints} – AO {aoTotalPoints}
+                          {tiebreakLeader
+                            ? ` (${tiebreakLeader.toUpperCase()} leads on points tiebreaker)`
+                            : ' (Points tied — play a sudden-death extra bout!)'}
+                        </span>
+                        {tiebreakLeader && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleManualWinner(
+                                tiebreakLeader,
+                                `Team Kumite Tiebreaker (${akaTotalPoints}-${aoTotalPoints} pts)`,
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-[7px] bg-[#D4AF37] text-[#0C0D10] text-[11px] font-extrabold whitespace-nowrap"
+                          >
+                            Award {tiebreakLeader.toUpperCase()} (Pts Tiebreak)
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {!isCompleted && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => void handleRecordTeamSubBout('aka')}
+                            className="px-2.5 py-1.5 rounded-[8px] bg-[#C83E35] hover:bg-[#B0342C] text-white text-[11px] font-bold transition-colors"
+                          >
+                            {resolvedTeamSeries.akaActiveFighter
+                              ? `AKA Win (${resolvedTeamSeries.akaActiveFighter.split(' ')[0]})`
+                              : 'Record AKA Sub-Bout Win'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRecordTeamSubBout('draw')}
+                            className="px-2.5 py-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#0C0D10] hover:bg-[#F1EDE4] dark:hover:bg-[#1C1F26] border border-[#D8D0C2] dark:border-[#262A33] text-[#27251F] dark:text-[#E5E7EB] text-[11px] font-semibold transition-colors"
+                          >
+                            Hikiwake (Draw)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRecordTeamSubBout('ao')}
+                            className="px-2.5 py-1.5 rounded-[8px] bg-[#2861CE] hover:bg-[#1F50B0] text-white text-[11px] font-bold transition-colors"
+                          >
+                            {resolvedTeamSeries.aoActiveFighter
+                              ? `AO Win (${resolvedTeamSeries.aoActiveFighter.split(' ')[0]})`
+                              : 'Record AO Sub-Bout Win'}
+                          </button>
+                        </div>
+
+                        {clinchedSide && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleManualWinner(
+                                clinchedSide,
+                                `Team Kumite (${resolvedTeamSeries.akaTeamWins}-${resolvedTeamSeries.aoTeamWins})`,
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-[8px] bg-[#D4AF37] hover:bg-[#E2C153] text-[#0C0D10] text-xs font-extrabold transition-colors"
+                          >
+                            Declare {clinchedSide.toUpperCase()} Team Winner ({resolvedTeamSeries.akaTeamWins}-{resolvedTeamSeries.aoTeamWins})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* HERO 3-COLUMN SCOREBOARD: AKA | CLOCK | AO */}
+              <div className="grid md:grid-cols-[1fr_210px_1fr] gap-4 items-stretch">
+                {/* AKA (RED) CARD */}
                 <div
-                  className={`rounded-xl bg-gradient-to-b from-red-900/90 to-red-950/95 border p-5 text-center transition-all ${
-                    akaWon ? 'border-amber-400 ring-2 ring-amber-400/50' : 'border-red-800/70'
+                  className={`rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border p-5 flex flex-col justify-between text-center transition-all ${
+                    akaWon
+                      ? 'border-[#B9954D] ring-2 ring-[#B9954D]/35'
+                      : 'border-[#C83E35]/35'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs font-bold text-red-200">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span>AKA · RED</span>
-                      {akaWon && (
-                        <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase font-mono-tabular">
-                          {isKikenResult ? 'WINNER · KIKEN' : isShikkakuResult ? 'WINNER · SHIKKAKU' : 'WINNER'}
-                        </span>
-                      )}
-                      {aoWon && isKikenResult && (
-                        <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-amber-400/70 text-amber-300 text-[10px] font-extrabold uppercase font-mono-tabular">
-                          KIKEN · WITHDRAWN
-                        </span>
-                      )}
-                      {aoWon && isShikkakuResult && (
-                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold uppercase font-mono-tabular">
-                          SHIKKAKU · DQ
+                  <div>
+                    <div className="h-1.5 -mx-5 -mt-5 mb-4 rounded-t-2xl bg-[#C83E35]" />
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#C83E35] dark:text-[#F26B61]">
+                      <div className="flex items-center gap-2">
+                        <span>AKA</span>
+                        {akaWon && (
+                          <span className="text-[11px] font-extrabold text-[#8A692B] dark:text-[#DFBE76]">
+                            {isKikenResult ? 'WINNER · KIKEN' : isShikkakuResult ? 'WINNER · SHIKKAKU' : 'WINNER'}
+                          </span>
+                        )}
+                        {aoWon && isKikenResult && (
+                          <span className="text-[11px] font-bold text-[#9C6C22] dark:text-[#EAB354]">KIKEN</span>
+                        )}
+                        {aoWon && isShikkakuResult && (
+                          <span className="text-[11px] font-bold text-[#C83E35] dark:text-[#F26B61]">DQ</span>
+                        )}
+                      </div>
+                      {akaSenshu && (
+                        <span
+                          title="Senshu (First Unopposed Point)"
+                          className="px-2 py-0.5 rounded bg-[#B9954D] text-white font-mono-tabular font-extrabold text-[11px]"
+                        >
+                          S
                         </span>
                       )}
                     </div>
-                    {akaSenshu && (
-                      <span
-                        title="Senshu (First Unopposed Point)"
-                        className="px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono-tabular font-extrabold"
-                      >
-                        S
-                      </span>
+                    <div className="text-xl lg:text-2xl font-extrabold text-[#27251F] dark:text-[#F5F2EB] mt-2 truncate">
+                      {activeEntry.bout.aka?.name}
+                    </div>
+                    <div className="text-xs text-[#716D65] dark:text-[#A8A298] truncate">
+                      {activeEntry.bout.aka?.dojo}
+                    </div>
+                    {activeEntry.bout.aka?.teamMembers && activeEntry.bout.aka.teamMembers.length > 0 && (
+                      <div className="mt-1 text-[11px] text-[#8A692B] dark:text-[#DFBE76] font-medium truncate">
+                        {activeEntry.bout.aka.teamMembers.join(', ')}
+                      </div>
                     )}
-                  </div>
-                  <div className="text-xl font-extrabold text-white mt-2 truncate">
-                    {activeEntry.bout.aka?.name}
-                  </div>
-                  <div className="text-xs text-red-200/75 truncate">
-                    {activeEntry.bout.aka?.dojo}
+
+                    <div className="text-7xl lg:text-8xl font-black text-[#C83E35] dark:text-[#F26B61] font-mono-tabular my-5 leading-none">
+                      {akaScore}
+                    </div>
                   </div>
 
-                  <div className="text-7xl font-extrabold text-white font-mono-tabular my-5 leading-none">
-                    {akaScore}
-                  </div>
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-4 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning}
+                        onClick={() => handleScoreChange('aka', 3)}
+                        className="py-2.5 rounded-[10px] bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-40 text-white text-xs font-extrabold font-mono-tabular transition-colors"
+                      >
+                        +3
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning}
+                        onClick={() => handleScoreChange('aka', 2)}
+                        className="py-2.5 rounded-[10px] bg-[#DC2626]/20 hover:bg-[#DC2626]/30 border border-[#DC2626]/40 disabled:opacity-40 text-[#991B1B] dark:text-[#FCA5A5] text-xs font-extrabold font-mono-tabular transition-colors"
+                      >
+                        +2
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning}
+                        onClick={() => handleScoreChange('aka', 1)}
+                        className="py-2.5 rounded-[10px] bg-[#DC2626]/10 hover:bg-[#DC2626]/20 border border-[#DC2626]/30 disabled:opacity-40 text-[#991B1B] dark:text-[#FECACA] text-xs font-extrabold font-mono-tabular transition-colors"
+                      >
+                        +1
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning || akaScore === 0}
+                        onClick={() => handleScoreChange('aka', -1)}
+                        title="Subtract 1 point"
+                        className="py-2.5 rounded-[10px] bg-[#F1EDE4] dark:bg-[#1C1F26] hover:bg-[#E8E2D8] dark:hover:bg-[#242933] disabled:opacity-40 text-[#27251F] dark:text-[#E5E7EB] text-xs font-bold font-mono-tabular border border-[#D8D0C2] dark:border-[#262A33] transition-colors"
+                      >
+                        -1
+                      </button>
+                    </div>
 
-                  {/* SCORE BUTTONS */}
-                  <div className="flex items-center justify-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleScoreChange('aka', 3)}
-                      className="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold font-mono-tabular transition-colors"
-                    >
-                      +3 Ippon
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleScoreChange('aka', 2)}
-                      className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold font-mono-tabular transition-colors"
-                    >
-                      +2 Waza
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleScoreChange('aka', 1)}
-                      className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold font-mono-tabular transition-colors"
-                    >
-                      +1 Yuko
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isCompleted || akaScore === 0}
-                      onClick={() => handleScoreChange('aka', -1)}
-                      title="Subtract 1 point"
-                      className="px-2.5 py-2 rounded-lg bg-slate-900/70 hover:bg-slate-900 disabled:opacity-40 text-slate-200 text-xs font-bold font-mono-tabular border border-red-800/60 transition-colors"
-                    >
-                      -1
-                    </button>
-                  </div>
-
-                  {/* PENALTIES: C1, C2, C3, HC, H */}
-                  <div className="mt-5 pt-4 border-t border-red-800/50">
-                    <div className="flex items-center justify-center gap-1.5 mb-3">
+                    <div className="flex items-center justify-center gap-1 pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
                       {PENALTY_LEVELS.map((label, idx) => (
                         <button
                           key={label}
@@ -3281,7 +4540,7 @@ export function ScoreboardView({
                               true,
                             )
                           }
-                          className={`w-9 h-7 rounded flex items-center justify-center text-xs font-mono-tabular font-bold border transition-colors disabled:opacity-60 ${getPenaltyStyle(
+                          className={`w-8 h-7 rounded-md flex items-center justify-center text-[11px] font-mono-tabular font-bold border transition-colors disabled:opacity-50 ${getPenaltyStyle(
                             idx,
                             akaPenalties,
                             true,
@@ -3290,341 +4549,99 @@ export function ScoreboardView({
                           {label}
                         </button>
                       ))}
-                    </div>
-
-                    <div className="flex items-center justify-center gap-2 flex-wrap">
                       <button
                         type="button"
                         disabled={isCompleted}
                         onClick={() => handleToggleSenshu('aka')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-40 ${
+                        title="Toggle AKA Senshu"
+                        className={`ml-1 px-2 h-7 rounded-md text-[11px] font-bold border transition-colors disabled:opacity-40 ${
                           akaSenshu
-                            ? 'bg-amber-400 text-slate-950 border-amber-300'
-                            : 'bg-slate-950/60 text-slate-200 border-red-800/60 hover:border-amber-400'
+                            ? 'bg-[#B9954D] text-white border-[#A7833D]'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] text-[#716D65] dark:text-[#A8A298] border-[#D8D0C2] dark:border-[#302D28] hover:border-[#B9954D]'
                         }`}
-                      >
-                        Senshu
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() => void handlePenaltyChange('aka', 1)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-950/60 text-slate-200 border border-red-800/60 hover:border-amber-400 disabled:opacity-40 transition-colors"
-                      >
-                        + Penalty
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted || akaPenalties === 0}
-                        onClick={() => void handlePenaltyChange('aka', -1)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-950/60 text-slate-300 border border-red-800/60 hover:border-slate-400 disabled:opacity-40 transition-colors"
-                      >
-                        Undo
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() =>
-                          void handleManualWinner('ao', 'Kiken (AKA Withdrawal)')
-                        }
-                        title="AKA withdraws (Kiken) — AO automatically wins"
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-950/70 text-amber-200 border border-amber-600/60 hover:bg-amber-900/70 disabled:opacity-40 transition-colors"
-                      >
-                        Kiken
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() =>
-                          void handleManualWinner('ao', 'Shikkaku (AKA Disqualified)')
-                        }
-                        title="Disqualify AKA (Shikkaku) — AO automatically wins"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-rose-950/70 text-rose-200 border border-rose-600/60 hover:bg-rose-900/70 disabled:opacity-40 transition-colors"
-                      >
-                        <ShieldX className="w-3 h-3" aria-hidden="true" />
-                        Shikkaku
-                      </button>
-                      {appSettings.videoReplayEnabled &&
-                        (akaVrCard ? (
-                          <button
-                            type="button"
-                            disabled={isCompleted}
-                            onClick={() => handleOpenReplay('aka')}
-                            title="Request AKA Video Review & open slow-mo replay"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-950/70 text-emerald-200 border border-emerald-600/70 hover:bg-emerald-900/70 disabled:opacity-40 transition-colors"
-                          >
-                            <Video className="w-3 h-3" aria-hidden="true" />
-                            VR Card
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={isCompleted}
-                            onClick={() => setAkaVrCard(true)}
-                            title="AKA VR Card forfeited (click to restore)"
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-950/80 text-slate-500 border border-slate-700 hover:text-slate-300 disabled:opacity-40 line-through transition-colors"
-                          >
-                            VR Used
-                          </button>
-                        ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* AO PANEL */}
-                <div
-                  className={`rounded-xl bg-gradient-to-b from-blue-900/90 to-blue-950/95 border p-5 text-center transition-all ${
-                    aoWon ? 'border-amber-400 ring-2 ring-amber-400/50' : 'border-blue-800/70'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs font-bold text-blue-200">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span>AO · BLUE</span>
-                      {aoWon && (
-                        <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase font-mono-tabular">
-                          {isKikenResult ? 'WINNER · KIKEN' : isShikkakuResult ? 'WINNER · SHIKKAKU' : 'WINNER'}
-                        </span>
-                      )}
-                      {akaWon && isKikenResult && (
-                        <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-amber-400/70 text-amber-300 text-[10px] font-extrabold uppercase font-mono-tabular">
-                          KIKEN · WITHDRAWN
-                        </span>
-                      )}
-                      {akaWon && isShikkakuResult && (
-                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold uppercase font-mono-tabular">
-                          SHIKKAKU · DQ
-                        </span>
-                      )}
-                    </div>
-                    {aoSenshu && (
-                      <span
-                        title="Senshu (First Unopposed Point)"
-                        className="px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono-tabular font-extrabold"
                       >
                         S
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xl font-extrabold text-white mt-2 truncate">
-                    {activeEntry.bout.ao?.name}
-                  </div>
-                  <div className="text-xs text-blue-200/75 truncate">
-                    {activeEntry.bout.ao?.dojo}
-                  </div>
+                      </button>
+                    </div>
 
-                  <div className="text-7xl font-extrabold text-white font-mono-tabular my-5 leading-none">
-                    {aoScore}
-                  </div>
-
-                  {/* SCORE BUTTONS */}
-                  <div className="flex items-center justify-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleScoreChange('ao', 3)}
-                      className="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold font-mono-tabular transition-colors"
-                    >
-                      +3 Ippon
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleScoreChange('ao', 2)}
-                      className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold font-mono-tabular transition-colors"
-                    >
-                      +2 Waza
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleScoreChange('ao', 1)}
-                      className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold font-mono-tabular transition-colors"
-                    >
-                      +1 Yuko
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isCompleted || aoScore === 0}
-                      onClick={() => handleScoreChange('ao', -1)}
-                      title="Subtract 1 point"
-                      className="px-2.5 py-2 rounded-lg bg-slate-900/70 hover:bg-slate-900 disabled:opacity-40 text-slate-200 text-xs font-bold font-mono-tabular border border-blue-800/60 transition-colors"
-                    >
-                      -1
-                    </button>
-                  </div>
-
-                  {/* PENALTIES: C1, C2, C3, HC, H */}
-                  <div className="mt-5 pt-4 border-t border-blue-800/50">
-                    <div className="flex items-center justify-center gap-1.5 mb-3">
-                      {PENALTY_LEVELS.map((label, idx) => (
+                    {activeReview?.status === 'reviewing' && activeReview.side === 'aka' && (
+                      <div className="flex items-center justify-center gap-2 pt-1">
                         <button
-                          key={label}
                           type="button"
-                          disabled={isCompleted}
-                          title={`Set AO penalty to ${label}`}
-                          onClick={() =>
-                            void handlePenaltyChange(
-                              'ao',
-                              idx + 1 === aoPenalties ? idx : idx + 1,
-                              true,
-                            )
-                          }
-                          className={`w-9 h-7 rounded flex items-center justify-center text-xs font-mono-tabular font-bold border transition-colors disabled:opacity-60 ${getPenaltyStyle(
-                            idx,
-                            aoPenalties,
-                            false,
-                          )}`}
+                          onClick={() => handleResolveVr('aka', 'upheld')}
+                          className="px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#32835C] text-white hover:bg-[#296D4C]"
                         >
-                          {label}
+                          Confirm VR
                         </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center justify-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() => handleToggleSenshu('ao')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-40 ${
-                          aoSenshu
-                            ? 'bg-amber-400 text-slate-950 border-amber-300'
-                            : 'bg-slate-950/60 text-slate-200 border-blue-800/60 hover:border-amber-400'
-                        }`}
-                      >
-                        Senshu
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() => void handlePenaltyChange('ao', 1)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-950/60 text-slate-200 border border-blue-800/60 hover:border-amber-400 disabled:opacity-40 transition-colors"
-                      >
-                        + Penalty
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted || aoPenalties === 0}
-                        onClick={() => void handlePenaltyChange('ao', -1)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-950/60 text-slate-300 border border-blue-800/60 hover:border-slate-400 disabled:opacity-40 transition-colors"
-                      >
-                        Undo
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() =>
-                          void handleManualWinner('aka', 'Kiken (AO Withdrawal)')
-                        }
-                        title="AO withdraws (Kiken) — AKA automatically wins"
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-950/70 text-amber-200 border border-amber-600/60 hover:bg-amber-900/70 disabled:opacity-40 transition-colors"
-                      >
-                        Kiken
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCompleted}
-                        onClick={() =>
-                          void handleManualWinner('aka', 'Shikkaku (AO Disqualified)')
-                        }
-                        title="Disqualify AO (Shikkaku) — AKA automatically wins"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-rose-950/70 text-rose-200 border border-rose-600/60 hover:bg-rose-900/70 disabled:opacity-40 transition-colors"
-                      >
-                        <ShieldX className="w-3 h-3" aria-hidden="true" />
-                        Shikkaku
-                      </button>
-                      {appSettings.videoReplayEnabled &&
-                        (aoVrCard ? (
-                          <button
-                            type="button"
-                            disabled={isCompleted}
-                            onClick={() => handleOpenReplay('ao')}
-                            title="Request AO Video Review & open slow-mo replay"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-950/70 text-emerald-200 border border-emerald-600/70 hover:bg-emerald-900/70 disabled:opacity-40 transition-colors"
-                          >
-                            <Video className="w-3 h-3" aria-hidden="true" />
-                            VR Card
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={isCompleted}
-                            onClick={() => setAoVrCard(true)}
-                            title="AO VR Card forfeited (click to restore)"
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-950/80 text-slate-500 border border-slate-700 hover:text-slate-300 disabled:opacity-40 line-through transition-colors"
-                          >
-                            VR Used
-                          </button>
-                        ))}
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => handleResolveVr('aka', 'rejected')}
+                          className="px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#C83E35] text-white hover:bg-[#A6322A]"
+                        >
+                          Overturn
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
-              </div>
 
-              {/* MATCH CLOCK, ATOSHI BARAKU TIMER & TTS COMMANDS */}
-              <div className="pt-4 border-t border-slate-800 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-6 flex-wrap">
-                    <div>
-                      <div className="text-[11px] font-semibold text-slate-400">Match Clock</div>
-                      <div
-                        className={`text-4xl font-extrabold font-mono-tabular tracking-wider ${
-                          isInAtoshiBaraku
-                            ? 'text-amber-400'
-                            : remainingSeconds === 0
-                              ? 'text-red-400'
-                              : 'text-white'
-                        }`}
-                      >
-                        {mins}:{secs}
-                      </div>
+                {/* CENTER CLOCK COLUMN */}
+                <div className="rounded-2xl bg-[#F7F4ED] dark:bg-[#0B0C0E] border border-[#E8E2D8] dark:border-[#22201D] p-4 flex flex-col items-center justify-center text-center gap-4">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298]">
+                      Match Clock
                     </div>
-
+                    <div
+                      className={`text-5xl lg:text-6xl font-black font-mono-tabular tracking-tight leading-none mt-1.5 ${
+                        isInAtoshiBaraku
+                          ? 'text-[#9C6C22] dark:text-[#EAB354]'
+                          : remainingSeconds === 0
+                            ? 'text-[#C83E35] dark:text-[#F26B61]'
+                            : 'text-[#27251F] dark:text-[#F5F2EB]'
+                      }`}
+                    >
+                      {mins}:{secs}
+                    </div>
                     {atoshiBarakuSeconds > 0 && (
                       <div
-                        className={`px-3.5 py-2 rounded-lg border ${
+                        className={`text-xs font-mono-tabular mt-1.5 ${
                           isInAtoshiBaraku
-                            ? 'bg-amber-950/50 border-amber-500/70'
-                            : 'bg-slate-900/70 border-slate-800'
+                            ? 'text-[#9C6C22] dark:text-[#EAB354] font-bold'
+                            : 'text-[#716D65] dark:text-[#A8A298]'
                         }`}
                       >
-                        <div className="text-[11px] font-semibold text-slate-400">
-                          {isInAtoshiBaraku ? 'Atoshi Baraku Active' : 'Atoshi Baraku Timer'}
-                        </div>
-                        <div
-                          className={`text-lg font-extrabold font-mono-tabular ${
-                            isInAtoshiBaraku ? 'text-amber-300' : 'text-slate-200'
-                          }`}
-                        >
-                          {isInAtoshiBaraku
-                            ? `00:${secs}`
-                            : remainingSeconds === 0
-                              ? '00:00'
-                              : `In ${abMins}:${abSecs}`}
-                        </div>
+                        {isInAtoshiBaraku
+                          ? 'Atoshi Baraku'
+                          : remainingSeconds === 0
+                            ? 'Sore Made'
+                            : `Atoshi in ${abMins}:${abSecs}`}
                       </div>
                     )}
+                  </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {!timerRunning ? (
-                        <button
-                          type="button"
-                          disabled={isCompleted || remainingSeconds === 0}
-                          onClick={handleStartTimer}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
-                        >
-                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                          {hasStartedOnce ? 'Resume (Tsuzukete Hajime)' : 'Start (Shobu Hajime)'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handlePauseTimer()}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors whitespace-nowrap"
-                        >
-                          <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-                          Stop (Yame)
-                        </button>
-                      )}
+                  <div className="w-full space-y-2">
+                    {!timerRunning ? (
+                      <button
+                        type="button"
+                        disabled={isCompleted || remainingSeconds === 0}
+                        onClick={handleStartTimer}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-3 text-sm font-extrabold text-white bg-[#32835C] hover:bg-[#296D4C] disabled:opacity-40 rounded-[12px] transition-colors whitespace-nowrap"
+                      >
+                        <Play className="w-4 h-4" aria-hidden="true" />
+                        {hasStartedOnce ? 'Tsuzukete' : 'Hajime'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handlePauseTimer()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-3 text-sm font-extrabold text-white bg-[#C83E35] hover:bg-[#B2332B] rounded-[12px] transition-colors whitespace-nowrap"
+                      >
+                        <Pause className="w-4 h-4" aria-hidden="true" />
+                        Yame
+                      </button>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
                         disabled={isCompleted}
@@ -3639,270 +4656,889 @@ export function ScoreboardView({
                             remainingSeconds: activeRoundClock,
                           });
                         }}
-                        className="px-3.5 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                        className="px-2.5 py-2 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] disabled:opacity-40 border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors whitespace-nowrap"
                       >
-                        Reset Clock
+                        Reset
                       </button>
-
-                      {/* MEDICAL BUTTON NEAR HAJIME CONTROLS */}
-                      {(() => {
-                        const activeMedSec =
-                          activeMedicalSide === 'aka' ? akaMedicalSeconds : aoMedicalSeconds;
-                        const medM = String(Math.floor(activeMedSec / 60)).padStart(2, '0');
-                        const medS = String(activeMedSec % 60).padStart(2, '0');
-                        return (
-                          <button
-                            type="button"
-                            disabled={isCompleted}
-                            onClick={() => setMedicalMenuOpen((prev) => !prev)}
-                            title="WKF 3-Minute Medical Timeout"
-                            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-40 ${
-                              medicalExpiredAlert
-                                ? 'bg-rose-950/80 border-rose-500 text-rose-200'
-                                : activeMedicalSide
-                                  ? 'bg-amber-950/70 border-amber-400 text-amber-200'
-                                  : medicalMenuOpen
-                                    ? 'bg-slate-700 border-amber-400/70 text-amber-200'
-                                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-amber-300'
-                            }`}
-                          >
-                            <HeartPulse className="w-3.5 h-3.5" aria-hidden="true" />
-                            {activeMedicalSide
-                              ? `Med · ${activeMedicalSide.toUpperCase()} ${medM}:${medS}`
-                              : 'Medical'}
-                          </button>
-                        );
-                      })()}
+                      <button
+                        type="button"
+                        disabled={isCompleted}
+                        onClick={() => setMedicalMenuOpen((prev) => !prev)}
+                        title="WKF 3-Minute Medical Timeout"
+                        className={`inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-semibold rounded-[10px] border transition-colors whitespace-nowrap disabled:opacity-40 ${
+                          medicalExpiredAlert
+                            ? 'bg-[#FCEEEC] dark:bg-[#241010] border-[#C83E35] text-[#C83E35] dark:text-[#F26B61]'
+                            : activeMedicalSide || medicalMenuOpen
+                              ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D] text-[#8A692B] dark:text-[#DFBE76]'
+                              : 'bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border-[#D8D0C2] dark:border-[#302D28] text-[#9C6C22] dark:text-[#EAB354]'
+                        }`}
+                      >
+                        <HeartPulse className="w-3.5 h-3.5" aria-hidden="true" />
+                        {activeMedicalSide
+                          ? (() => {
+                              const sec = activeMedicalSide === 'aka' ? akaMedicalSeconds : aoMedicalSeconds;
+                              return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+                            })()
+                          : 'Med'}
+                      </button>
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {!isCompleted && akaScore === aoScore && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleStartKumiteRound2()}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                          {tieBreakRound < 2 ? 'Round 2 (Tie-Break)' : `Round ${tieBreakRound + 1}`}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHanteiVotes(Array(5).fill(null));
-                            setShowHanteiModal(true);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-200 bg-amber-950/70 hover:bg-amber-900/80 border border-amber-500/60 rounded-lg transition-colors whitespace-nowrap"
-                        >
-                          <Award className="w-3.5 h-3.5" aria-hidden="true" />
-                          Hantei Panel
-                        </button>
-                      </>
-                    )}
                     {!isCompleted && (
                       <button
                         type="button"
                         onClick={() => void handleCompleteBout()}
-                        title="Complete bout immediately using current score/tie-breaker (or open Hantei if tied) [C]"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold text-slate-950 bg-[#C6F36A] hover:bg-[#d5f88d] rounded-lg transition-colors whitespace-nowrap shadow-sm"
+                        title="Complete bout using current score/tie-breaker (or open Hantei if tied) [C]"
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-extrabold text-[#0A0A0A] bg-[#B9954D] hover:bg-[#C9A45A] rounded-[10px] transition-colors whitespace-nowrap"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                         {akaScore > aoScore
-                          ? 'Complete Bout (AKA Wins)'
+                          ? 'Finish · AKA'
                           : aoScore > akaScore
-                            ? 'Complete Bout (AO Wins)'
+                            ? 'Finish · AO'
                             : akaSenshu
-                              ? 'Complete Bout (AKA · S)'
+                              ? 'Finish · AKA (S)'
                               : aoSenshu
-                                ? 'Complete Bout (AO · S)'
+                                ? 'Finish · AO (S)'
                                 : 'Complete Bout'}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleManualWinner('aka', 'Referee Decision')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      <Award className="w-3.5 h-3.5" aria-hidden="true" />
-                      AKA Wins
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isCompleted}
-                      onClick={() => handleManualWinner('ao', 'Referee Decision')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-600 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      <Award className="w-3.5 h-3.5" aria-hidden="true" />
-                      AO Wins
-                    </button>
                   </div>
                 </div>
 
-                {/* COMPACT MEDICAL POPOVER ROW (ONLY SHOWN WHEN MEDICAL BUTTON IS TOGGLED OR EXPIRED) */}
-                {(medicalMenuOpen || medicalExpiredAlert) && !isCompleted && (
-                  <div className="rounded-lg bg-slate-950/90 border border-amber-500/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                    {medicalExpiredAlert ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 w-full text-xs text-rose-100">
-                        <span className="font-bold">
-                          {medicalExpiredAlert.toUpperCase()} 3:00 medical clock expired — declare opponent winner by Kiken?
+                {/* AO (BLUE) CARD */}
+                <div
+                  className={`rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border p-5 flex flex-col justify-between text-center transition-all ${
+                    aoWon
+                      ? 'border-[#B9954D] ring-2 ring-[#B9954D]/35'
+                      : 'border-[#2861CE]/35'
+                  }`}
+                >
+                  <div>
+                    <div className="h-1.5 -mx-5 -mt-5 mb-4 rounded-t-2xl bg-[#2861CE]" />
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#2861CE] dark:text-[#6CA2FF]">
+                      <div className="flex items-center gap-2">
+                        <span>AO</span>
+                        {aoWon && (
+                          <span className="text-[11px] font-extrabold text-[#8A692B] dark:text-[#DFBE76]">
+                            {isKikenResult ? 'WINNER · KIKEN' : isShikkakuResult ? 'WINNER · SHIKKAKU' : 'WINNER'}
+                          </span>
+                        )}
+                        {akaWon && isKikenResult && (
+                          <span className="text-[11px] font-bold text-[#9C6C22] dark:text-[#EAB354]">KIKEN</span>
+                        )}
+                        {akaWon && isShikkakuResult && (
+                          <span className="text-[11px] font-bold text-[#C83E35] dark:text-[#F26B61]">DQ</span>
+                        )}
+                      </div>
+                      {aoSenshu && (
+                        <span
+                          title="Senshu (First Unopposed Point)"
+                          className="px-2 py-0.5 rounded bg-[#B9954D] text-white font-mono-tabular font-extrabold text-[11px]"
+                        >
+                          S
                         </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleManualWinner(
-                                medicalExpiredAlert === 'aka' ? 'ao' : 'aka',
-                                `Kiken (${medicalExpiredAlert.toUpperCase()} 3:00 Medical Limit)`,
-                              )
-                            }
-                            className="px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold"
-                          >
-                            {medicalExpiredAlert === 'aka' ? 'AO' : 'AKA'} Wins (Kiken)
-                          </button>
+                      )}
+                    </div>
+                    <div className="text-xl lg:text-2xl font-extrabold text-[#27251F] dark:text-[#F5F2EB] mt-2 truncate">
+                      {activeEntry.bout.ao?.name}
+                    </div>
+                    <div className="text-xs text-[#716D65] dark:text-[#A8A298] truncate">
+                      {activeEntry.bout.ao?.dojo}
+                    </div>
+                    {activeEntry.bout.ao?.teamMembers && activeEntry.bout.ao.teamMembers.length > 0 && (
+                      <div className="mt-1 text-[11px] text-[#4776AD] dark:text-[#93C5FD] font-medium truncate">
+                        {activeEntry.bout.ao.teamMembers.join(', ')}
+                      </div>
+                    )}
+
+                    <div className="text-7xl lg:text-8xl font-black text-[#2861CE] dark:text-[#6CA2FF] font-mono-tabular my-5 leading-none">
+                      {aoScore}
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-4 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning}
+                        onClick={() => handleScoreChange('ao', 3)}
+                        className="py-2.5 rounded-[10px] bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-xs font-extrabold font-mono-tabular transition-colors"
+                      >
+                        +3
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning}
+                        onClick={() => handleScoreChange('ao', 2)}
+                        className="py-2.5 rounded-[10px] bg-[#2563EB]/20 hover:bg-[#2563EB]/30 border border-[#2563EB]/40 disabled:opacity-40 text-[#1E40AF] dark:text-[#93C5FD] text-xs font-extrabold font-mono-tabular transition-colors"
+                      >
+                        +2
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning}
+                        onClick={() => handleScoreChange('ao', 1)}
+                        className="py-2.5 rounded-[10px] bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/30 disabled:opacity-40 text-[#1E40AF] dark:text-[#BFDBFE] text-xs font-extrabold font-mono-tabular transition-colors"
+                      >
+                        +1
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompleted || timerRunning || aoScore === 0}
+                        onClick={() => handleScoreChange('ao', -1)}
+                        title="Subtract 1 point"
+                        className="py-2.5 rounded-[10px] bg-[#F1EDE4] dark:bg-[#1C1F26] hover:bg-[#E8E2D8] dark:hover:bg-[#242933] disabled:opacity-40 text-[#27251F] dark:text-[#E5E7EB] text-xs font-bold font-mono-tabular border border-[#D8D0C2] dark:border-[#262A33] transition-colors"
+                      >
+                        -1
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-center gap-1 pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
+                      {PENALTY_LEVELS.map((label, idx) => (
+                        <button
+                          key={label}
+                          type="button"
+                          disabled={isCompleted}
+                          title={`Set AO penalty to ${label}`}
+                          onClick={() =>
+                            void handlePenaltyChange(
+                              'ao',
+                              idx + 1 === aoPenalties ? idx : idx + 1,
+                              true,
+                            )
+                          }
+                          className={`w-8 h-7 rounded-md flex items-center justify-center text-[11px] font-mono-tabular font-bold border transition-colors disabled:opacity-50 ${getPenaltyStyle(
+                            idx,
+                            aoPenalties,
+                            false,
+                          )}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={isCompleted}
+                        onClick={() => handleToggleSenshu('ao')}
+                        title="Toggle AO Senshu"
+                        className={`ml-1 px-2 h-7 rounded-md text-[11px] font-bold border transition-colors disabled:opacity-40 ${
+                          aoSenshu
+                            ? 'bg-[#B9954D] text-white border-[#A7833D]'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] text-[#716D65] dark:text-[#A8A298] border-[#D8D0C2] dark:border-[#302D28] hover:border-[#B9954D]'
+                        }`}
+                      >
+                        S
+                      </button>
+                    </div>
+
+                    {activeReview?.status === 'reviewing' && activeReview.side === 'ao' && (
+                      <div className="flex items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleResolveVr('ao', 'upheld')}
+                          className="px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#32835C] text-white hover:bg-[#296D4C]"
+                        >
+                          Confirm VR
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleResolveVr('ao', 'rejected')}
+                          className="px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#C83E35] text-white hover:bg-[#A6322A]"
+                        >
+                          Overturn
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* COMPACT MEDICAL POPOVER ROW (ONLY SHOWN WHEN MEDICAL BUTTON IS TOGGLED OR EXPIRED) */}
+              {(medicalMenuOpen || medicalExpiredAlert) && !isCompleted && (
+                <div className="rounded-xl bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/45 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                  {medicalExpiredAlert ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 w-full text-xs text-[#C83E35] dark:text-[#F26B61]">
+                      <span className="font-bold">
+                        {medicalExpiredAlert.toUpperCase()} 3:00 medical clock expired — declare opponent winner by Kiken?
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleManualWinner(
+                              medicalExpiredAlert === 'aka' ? 'ao' : 'aka',
+                              `Kiken (${medicalExpiredAlert.toUpperCase()} 3:00 Medical Limit)`,
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-[#B9954D] hover:bg-[#A7833D] text-white font-extrabold"
+                        >
+                          {medicalExpiredAlert === 'aka' ? 'AO' : 'AKA'} Wins (Kiken)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearMedicalTimer}
+                          className="px-2 py-1 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] font-semibold"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-4">
+                        {(['aka', 'ao'] as const).map((side) => {
+                          const isRed = side === 'aka';
+                          const sec = isRed ? akaMedicalSeconds : aoMedicalSeconds;
+                          const mStr = String(Math.floor(sec / 60)).padStart(2, '0');
+                          const sStr = String(sec % 60).padStart(2, '0');
+                          const isThisRunning = activeMedicalSide === side && medicalTimerRunning;
+                          return (
+                            <div key={side} className="flex items-center gap-2 text-xs">
+                              <span
+                                className={`font-extrabold ${
+                                  isRed ? 'text-[#C83E35] dark:text-[#F26B61]' : 'text-[#2861CE] dark:text-[#6CA2FF]'
+                                }`}
+                              >
+                                {side.toUpperCase()} {mStr}:{sStr}
+                              </span>
+                              {isThisRunning ? (
+                                <button
+                                  type="button"
+                                  onClick={handlePauseMedicalTimer}
+                                  className="px-2 py-1 rounded-lg bg-[#C28A35] hover:bg-[#A87528] text-white text-[11px] font-extrabold"
+                                >
+                                  Pause
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={sec === 0}
+                                  onClick={() => handleStartMedicalTimer(side)}
+                                  className="px-2 py-1 rounded-lg bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] text-[11px] font-bold disabled:opacity-40"
+                                >
+                                  {sec < 180 ? 'Resume' : 'Start 3:00'}
+                                </button>
+                              )}
+                              {sec < 180 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetMedicalClock(side)}
+                                  className="px-2 py-1 rounded-lg bg-[#F7F4ED] dark:bg-[#000000] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] text-[11px]"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {activeMedicalSide && (
                           <button
                             type="button"
                             onClick={handleClearMedicalTimer}
-                            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold"
+                            className="px-2.5 py-1 rounded-lg bg-[#32835C] hover:bg-[#296D4C] text-white text-[11px] font-bold"
                           >
-                            Dismiss
+                            Cleared · Resume
                           </button>
-                        </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setMedicalMenuOpen(false)}
+                          aria-label="Close medical controls"
+                          className="p-1 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] rounded"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                    ) : (
-                      <>
-                        <div className="flex flex-wrap items-center gap-4">
-                          {(['aka', 'ao'] as const).map((side) => {
-                            const isRed = side === 'aka';
-                            const sec = isRed ? akaMedicalSeconds : aoMedicalSeconds;
-                            const mStr = String(Math.floor(sec / 60)).padStart(2, '0');
-                            const sStr = String(sec % 60).padStart(2, '0');
-                            const isThisRunning = activeMedicalSide === side && medicalTimerRunning;
-                            return (
-                              <div key={side} className="flex items-center gap-2 text-xs">
-                                <span
-                                  className={`font-extrabold ${
-                                    isRed ? 'text-red-300' : 'text-blue-300'
-                                  }`}
-                                >
-                                  {side.toUpperCase()} {mStr}:{sStr}
-                                </span>
-                                {isThisRunning ? (
-                                  <button
-                                    type="button"
-                                    onClick={handlePauseMedicalTimer}
-                                    className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-extrabold"
-                                  >
-                                    Pause
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={sec === 0}
-                                    onClick={() => handleStartMedicalTimer(side)}
-                                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-[11px] font-bold disabled:opacity-40"
-                                  >
-                                    {sec < 180 ? 'Resume' : 'Start 3:00'}
-                                  </button>
-                                )}
-                                {sec < 180 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleResetMedicalClock(side)}
-                                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px]"
-                                  >
-                                    Reset
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {activeMedicalSide && (
-                            <button
-                              type="button"
-                              onClick={handleClearMedicalTimer}
-                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
-                            >
-                              Cleared · Resume
-                            </button>
-                          )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* SEPARATE COLLAPSIBLE PANELS FOR SECONDARY CONTROLS */}
+              <div className="pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] flex-wrap">
+                    {(
+                      [
+                        { id: 'calls', label: 'Decisions & Penalties' },
+                        { id: 'rules', label: 'Clock & Rules' },
+                        ...(appSettings.voiceCommandsEnabled ? [{ id: 'tts' as const, label: 'JP Calls' }] : []),
+                        { id: 'tools', label: 'Broadcast & Tools' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setUtilityTab((cur) => (cur === tab.id ? null : tab.id))}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap ${
+                          utilityTab === tab.id
+                            ? 'bg-[#FFFFFF] dark:bg-[#161616] text-[#27251F] dark:text-[#F5F2EB] shadow-sm'
+                            : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {utilityTab && (
+                    <button
+                      type="button"
+                      onClick={() => setUtilityTab(null)}
+                      className="text-xs font-semibold text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]"
+                    >
+                      Hide Panel
+                    </button>
+                  )}
+                </div>
+
+                {/* PANEL 1: DECISIONS, KIKEN, SHIKKAKU, VR CARDS, HANTEI */}
+                {utilityTab === 'calls' && (
+                  <div className="rounded-[12px] bg-[#F7F4ED] dark:bg-[#0B0C0E] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isCompleted}
+                        onClick={() => handleManualWinner('aka', 'Referee Decision')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C83E35] hover:bg-[#B2332B] disabled:opacity-40 rounded-[10px] transition-colors whitespace-nowrap"
+                      >
+                        <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                        AKA Wins
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompleted}
+                        onClick={() => handleManualWinner('ao', 'Referee Decision')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#2861CE] hover:bg-[#2050AE] disabled:opacity-40 rounded-[10px] transition-colors whitespace-nowrap"
+                      >
+                        <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                        AO Wins
+                      </button>
+                      {!isCompleted && (
+                        <>
                           <button
                             type="button"
-                            onClick={() => setMedicalMenuOpen(false)}
-                            aria-label="Close medical controls"
-                            className="p-1 text-slate-400 hover:text-white rounded"
+                            onClick={() => void handleStartKumiteRound2()}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] hover:bg-[#3A372F] dark:hover:bg-[#C9A45A] rounded-[10px] transition-colors whitespace-nowrap"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                            {tieBreakRound < 2 ? 'Round 2 (Tie-Break)' : `Round ${tieBreakRound + 1}`}
                           </button>
-                        </div>
-                      </>
-                    )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHanteiVotes(Array(5).fill(null));
+                              setShowHanteiModal(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#8A692B] dark:text-[#DFBE76] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#B9954D]/45 rounded-[10px] transition-colors whitespace-nowrap"
+                          >
+                            <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                            Hantei Panel
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-3 pt-3 border-t border-[#E8E2D8] dark:border-[#1B1A17]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-[#C83E35] dark:text-[#F26B61] w-9">AKA</span>
+                        <button
+                          type="button"
+                          disabled={isCompleted}
+                          onClick={() => void handleManualWinner('ao', 'Kiken (AKA Withdrawal)')}
+                          className="px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#F5F0E5] dark:bg-[#1C1810] text-[#9C6C22] dark:text-[#EAB354] border border-[#C28A35]/40 disabled:opacity-40"
+                        >
+                          Kiken
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isCompleted}
+                          onClick={() => void handleManualWinner('ao', 'Shikkaku (AKA Disqualified)')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#FCEEEC] dark:bg-[#241010] text-[#C83E35] dark:text-[#F26B61] border border-[#C83E35]/35 disabled:opacity-40"
+                        >
+                          <ShieldX className="w-3 h-3" aria-hidden="true" />
+                          Shikkaku
+                        </button>
+                        {akaVrCard ? (
+                          <button
+                            type="button"
+                            disabled={isCompleted}
+                            onClick={() => handleStartBroadcastVr('aka')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#EBF5F0] dark:bg-[#0E2118] text-[#296D4C] dark:text-[#5AD197] border border-[#32835C]/35 disabled:opacity-40"
+                          >
+                            <Video className="w-3 h-3" aria-hidden="true" />
+                            VR Review
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isCompleted}
+                            onClick={() => setAkaVrCard(true)}
+                            className="px-2.5 py-1.5 rounded-[8px] text-xs font-semibold bg-[#FFFFFF] dark:bg-[#161616] text-[#A09A90] border border-[#E8E2D8] dark:border-[#22201D] line-through disabled:opacity-40"
+                          >
+                            VR Used
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-[#2861CE] dark:text-[#6CA2FF] w-9">AO</span>
+                        <button
+                          type="button"
+                          disabled={isCompleted}
+                          onClick={() => void handleManualWinner('aka', 'Kiken (AO Withdrawal)')}
+                          className="px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#F5F0E5] dark:bg-[#1C1810] text-[#9C6C22] dark:text-[#EAB354] border border-[#C28A35]/40 disabled:opacity-40"
+                        >
+                          Kiken
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isCompleted}
+                          onClick={() => void handleManualWinner('aka', 'Shikkaku (AO Disqualified)')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#FCEEEC] dark:bg-[#241010] text-[#C83E35] dark:text-[#F26B61] border border-[#C83E35]/35 disabled:opacity-40"
+                        >
+                          <ShieldX className="w-3 h-3" aria-hidden="true" />
+                          Shikkaku
+                        </button>
+                        {aoVrCard ? (
+                          <button
+                            type="button"
+                            disabled={isCompleted}
+                            onClick={() => handleStartBroadcastVr('ao')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-xs font-bold bg-[#EBF5F0] dark:bg-[#0E2118] text-[#296D4C] dark:text-[#5AD197] border border-[#32835C]/35 disabled:opacity-40"
+                          >
+                            <Video className="w-3 h-3" aria-hidden="true" />
+                            VR Review
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isCompleted}
+                            onClick={() => setAoVrCard(true)}
+                            className="px-2.5 py-1.5 rounded-[8px] text-xs font-semibold bg-[#FFFFFF] dark:bg-[#161616] text-[#A09A90] border border-[#E8E2D8] dark:border-[#22201D] line-through disabled:opacity-40"
+                          >
+                            VR Used
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
 
-                {/* QUICK TTS REFEREE COMMANDS */}
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/70">
-                  <span className="text-[11px] font-medium text-slate-400 mr-1">
-                    Voice Commands (JP):
-                  </span>
-                  {[
-                    { label: 'Shobu Hajime', spoken: 'Shobu Hajime' },
-                    { label: 'Tsuzukete Hajime', spoken: 'Tsuzukete Hajime' },
-                    { label: 'Hajime', spoken: 'Hajime' },
-                    { label: 'Yame', spoken: 'Yame' },
-                    { label: 'Atoshi Baraku', spoken: 'Atoshi Baraku' },
-                    { label: 'Sore Made', spoken: 'Sore Made' },
-                    { label: 'Hantei', spoken: 'Hantei' },
-                    { label: 'Kiken', spoken: 'Kiken' },
-                    { label: 'Aka no Kachi', spoken: 'Aka no Kachi' },
-                    { label: 'Ao no Kachi', spoken: 'Ao no Kachi' },
-                  ].map((cmd) => (
-                    <button
-                      key={cmd.label}
-                      type="button"
-                      onClick={() => speakRefereeCommand(cmd.spoken, ttsEnabled)}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded transition-colors whitespace-nowrap"
-                    >
-                      {cmd.label}
-                    </button>
-                  ))}
-                </div>
+                {/* PANEL 2: CLOCK DURATION, POINT GAP, ATOSHI BARAKU & RESET BOUT */}
+                {utilityTab === 'rules' && (
+                  <div className="rounded-[12px] bg-[#F7F4ED] dark:bg-[#0B0C0E] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-xs font-semibold text-[#716D65] dark:text-[#A8A298]">Bout Duration</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-0.5 p-0.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px]">
+                          {[
+                            { label: '1:30', sec: 90 },
+                            { label: '2:00', sec: 120 },
+                            { label: '3:00', sec: 180 },
+                          ].map((preset) => (
+                            <button
+                              key={preset.sec}
+                              type="button"
+                              disabled={timerRunning || isCompleted}
+                              onClick={() => handleDurationPreset(preset.sec)}
+                              className={`px-2.5 py-1 text-xs font-mono-tabular font-semibold rounded-[8px] transition-colors disabled:opacity-50 ${
+                                durationSeconds === preset.sec
+                                  ? 'bg-[#B9954D] text-[#0A0A0A]'
+                                  : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                        <form
+                          onSubmit={handleApplyCustomTime}
+                          className="flex items-center gap-1 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] px-2 py-1"
+                        >
+                          <input
+                            type="number"
+                            min={0}
+                            max={59}
+                            disabled={timerRunning || isCompleted}
+                            aria-label="Custom minutes"
+                            value={customMinutes}
+                            onChange={(e) => setCustomMinutes(e.target.value)}
+                            className="w-9 px-1 py-0.5 text-xs font-mono-tabular text-center bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[6px] text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-40"
+                          />
+                          <span className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298]">:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={59}
+                            disabled={timerRunning || isCompleted}
+                            aria-label="Custom seconds"
+                            value={customSeconds}
+                            onChange={(e) => setCustomSeconds(e.target.value)}
+                            className="w-9 px-1 py-0.5 text-xs font-mono-tabular text-center bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[6px] text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-40"
+                          />
+                          <button
+                            type="submit"
+                            disabled={timerRunning || isCompleted}
+                            className="px-2 py-0.5 text-[11px] font-semibold text-white bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] disabled:opacity-40 rounded-[6px]"
+                          >
+                            Set
+                          </button>
+                        </form>
+                      </div>
+                    </div>
 
-                {/* KEYBOARD SHORTCUTS CHEAT STRIP */}
-                <div className="pt-3 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-tabular">
-                    <span className="text-red-300 font-semibold">
-                      AKA: [1/2/3] +1/+2/+3 · [Q] -1 · [A/Z] ±Pen · [S] Senshu
-                    </span>
-                    <span className="text-slate-600">|</span>
-                    <span className="text-slate-300">
-                      [Space] Start/Pause · [R] Reset · [C] Complete · [H] Hantei
-                      {appSettings.arenaWalkoutEnabled ? ' · [W] Walkout' : ''}
-                      {appSettings.videoReplayEnabled ? ' · [V] Replay' : ''} · [T] Arena TV
-                    </span>
-                    <span className="text-slate-600">|</span>
-                    <span className="text-blue-300 font-semibold">
-                      AO: [8/9/0] +1/+2/+3 · [P] -1 · [K/M] ±Pen · [L] Senshu
-                    </span>
+                    <div className="grid sm:grid-cols-2 gap-4 pt-3 border-t border-[#E8E2D8] dark:border-[#1B1A17]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#716D65] dark:text-[#A8A298]">Point Gap</span>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-0.5 p-0.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px]">
+                            {[6, 8, 10, 0].map((val) => (
+                              <button
+                                key={val}
+                                type="button"
+                                disabled={isCompleted}
+                                onClick={() => void handlePointGapUpdate(val)}
+                                className={`px-2 py-1 text-xs font-mono-tabular font-semibold rounded-[8px] transition-colors disabled:opacity-40 ${
+                                  pointGap === val
+                                    ? 'bg-[#2861CE] text-white'
+                                    : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
+                                }`}
+                              >
+                                {val === 0 ? 'Off' : `${val}`}
+                              </button>
+                            ))}
+                          </div>
+                          <input
+                            type="number"
+                            min={0}
+                            max={99}
+                            disabled={isCompleted}
+                            aria-label="Custom point gap"
+                            value={customPointGapInput}
+                            onChange={(e) => {
+                              setCustomPointGapInput(e.target.value);
+                              const parsed = parseInt(e.target.value, 10);
+                              if (!Number.isNaN(parsed)) void handlePointGapUpdate(parsed);
+                            }}
+                            className="w-12 px-1.5 py-1 text-xs font-mono-tabular text-center bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-40"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#716D65] dark:text-[#A8A298]">Atoshi Baraku</span>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-0.5 p-0.5 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px]">
+                            {[10, 15, 20, 30, 0].map((sec) => (
+                              <button
+                                key={sec}
+                                type="button"
+                                disabled={isCompleted}
+                                onClick={() => void handleAtoshiBarakuUpdate(sec)}
+                                className={`px-2 py-1 text-xs font-mono-tabular font-semibold rounded-[8px] transition-colors disabled:opacity-40 ${
+                                  atoshiBarakuSeconds === sec
+                                    ? 'bg-[#B9954D] text-[#0A0A0A]'
+                                    : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
+                                }`}
+                              >
+                                {sec === 0 ? 'Off' : `${sec}s`}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playAtoshiBarakuBeep();
+                              speakRefereeCommand('Atoshi Baraku', ttsEnabled);
+                            }}
+                            title="Test Atoshi Baraku beep"
+                            className="p-1.5 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]"
+                          >
+                            <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-[#E8E2D8] dark:border-[#1B1A17] flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleResetClockAndScores}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#C83E35] dark:text-[#F26B61] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#FCEEEC] dark:hover:bg-[#241010] border border-[#C83E35]/35 rounded-[10px] transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        Reset Clock & Scores
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowShortcutsModal(true)}
-                    className="font-mono-tabular text-amber-300 hover:text-amber-200 font-semibold whitespace-nowrap"
-                  >
-                    [?] All Shortcuts
-                  </button>
-                </div>
+                )}
+
+                {/* PANEL 3: FAST JAPANESE WKF TTS SOUNDBOARD & MIC SETUP */}
+                {utilityTab === 'tts' && appSettings.voiceCommandsEnabled && (
+                  <div className="rounded-[12px] bg-[#F7F4ED] dark:bg-[#0B0C0E] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3">
+                    <VoiceMicSetupPanel
+                      compact
+                      selectedMicId={appSettings.selectedMicId}
+                      locale={appSettings.voiceControlLocale}
+                      engineMode={appSettings.voiceEngineMode}
+                      micLevel={micLevel}
+                      micActiveLabel={micActiveLabel}
+                      micFellBack={micFellBack}
+                      isListening={voiceStatus === 'listening'}
+                      trainingCommandId={trainingCommandId}
+                      trainingNotice={trainingNotice}
+                      onSelectMic={(deviceId) => {
+                        const nextSettings = { ...appSettings, selectedMicId: deviceId };
+                        setAppSettings(nextSettings);
+                        saveAppSettings(nextSettings);
+                      }}
+                      onSelectLocale={(nextLocale) => {
+                        const nextSettings = { ...appSettings, voiceControlLocale: nextLocale };
+                        setAppSettings(nextSettings);
+                        saveAppSettings(nextSettings);
+                      }}
+                      onSelectEngineMode={(nextMode) => {
+                        const nextSettings = { ...appSettings, voiceEngineMode: nextMode };
+                        setAppSettings(nextSettings);
+                        saveAppSettings(nextSettings);
+                      }}
+                      onStartTraining={
+                        voiceControlOn
+                          ? (cmdId) => {
+                              setTrainingNotice(null);
+                              setTrainingCommandId(cmdId);
+                              localDspRef.current?.startTraining(cmdId);
+                            }
+                          : undefined
+                      }
+                      onCancelTraining={() => {
+                        setTrainingCommandId(null);
+                        localDspRef.current?.cancelTraining();
+                      }}
+                      onTemplatesChanged={() => {
+                        localDspRef.current?.reloadTemplates();
+                      }}
+                    />
+                    <div className="text-xs font-semibold text-[#716D65] dark:text-[#A8A298] pt-1">
+                      Fast WKF Japanese Referee Calls
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[
+                        'Shobu Hajime',
+                        'Tsuzukete Hajime',
+                        'Hajime',
+                        'Yame',
+                        'Atoshi Baraku',
+                        'Sore Made',
+                        'Aka Ippon',
+                        'Ao Ippon',
+                        'Aka Waza-ari',
+                        'Ao Waza-ari',
+                        'Aka Yuko',
+                        'Ao Yuko',
+                        'Senshu',
+                        'Torimasen',
+                        'Hantei',
+                        'Kiken',
+                        'Aka no Kachi',
+                        'Ao no Kachi',
+                      ].map((cmd) => (
+                        <button
+                          key={cmd}
+                          type="button"
+                          onClick={() => speakRefereeCommand(cmd, ttsEnabled)}
+                          className="px-3 py-1.5 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] border border-[#D8D0C2] dark:border-[#302D28] rounded-[8px] transition-colors whitespace-nowrap"
+                        >
+                          {cmd}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* PANEL 4: BROADCAST, QR, REPLAY, TIMELINE, SHORTCUTS (NON-ESSENTIAL DURING MATCH) */}
+                {utilityTab === 'tools' && (
+                  <div className="rounded-[12px] bg-[#F7F4ED] dark:bg-[#0B0C0E] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setKumiteArenaOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#4776AD] dark:text-[#75ACE8] bg-[#FFFFFF] dark:bg-[#161616] border border-[#4776AD]/40 rounded-[10px] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] whitespace-nowrap"
+                      >
+                        <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+                        Arena Display (TV)
+                      </button>
+
+                      <a
+                        href={getArenaSpectatorHref()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openArenaSpectatorWindow();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
+                        Spectator TV
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenBroadcastOverlay?.(activeEntry?.bracket.tatami ?? null)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:border-[#D4AF37] whitespace-nowrap"
+                      >
+                        <Tv className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D4AF37]" aria-hidden="true" />
+                        OBS Overlay
+                      </button>
+
+                      {appSettings.coachQrEnabled && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCoachQr?.(activeEntry?.bracket.tatami ?? null)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] whitespace-nowrap"
+                        >
+                          <QrCode className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
+                          Coach QR
+                        </button>
+                      )}
+
+                      {appSettings.judgeKeypadsEnabled && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenJudgeQr?.(activeEntry?.bracket.tatami ?? null)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] whitespace-nowrap"
+                        >
+                          <Tablet className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
+                          Judge QR
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          announceBoutMatchup(
+                            activeEntry.bout,
+                            activeEntry.bracket.divisionName,
+                            activeEntry.bracket.tatami,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#8A692B] dark:text-[#DFBE76] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/45 rounded-[10px] whitespace-nowrap"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Call Out (IN)
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleTriggerWalkout(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#8A692B] dark:text-[#DFBE76] bg-[#FFFFFF] dark:bg-[#161616] border border-[#B9954D]/45 rounded-[10px] whitespace-nowrap"
+                      >
+                        <Clapperboard className="w-3.5 h-3.5" aria-hidden="true" />
+                        Match Intro (W)
+                      </button>
+
+                      {appSettings.videoReplayEnabled && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              replayBuffer.cameraActive
+                                ? replayBuffer.stopCamera()
+                                : void replayBuffer.startCamera()
+                            }
+                            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border whitespace-nowrap ${
+                              replayBuffer.cameraActive
+                                ? 'bg-[#32835C]/12 border-[#32835C]/40 text-[#32835C] dark:text-[#4BC489]'
+                                : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298]'
+                            }`}
+                          >
+                            {replayBuffer.cameraActive ? (
+                              <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <CameraOff className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            {replayBuffer.cameraActive
+                              ? `Cam (${replayBuffer.bufferSeconds.toFixed(1)}s)`
+                              : 'Arm Cam'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReplay(null)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] whitespace-nowrap"
+                          >
+                            <Video className="w-3.5 h-3.5 text-[#B9954D]" aria-hidden="true" />
+                            Replay (V)
+                          </button>
+                        </>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setTimelineModalOpen(true)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border whitespace-nowrap ${
+                          officialSignOff
+                            ? 'bg-[#32835C]/12 border-[#32835C]/40 text-[#32835C] dark:text-[#4BC489]'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB]'
+                        }`}
+                      >
+                        {officialSignOff ? (
+                          <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <FileSignature className="w-3.5 h-3.5 text-[#4776AD]" aria-hidden="true" />
+                        )}
+                        {officialSignOff
+                          ? officialSignOff.signatureDataUrl
+                            ? `Signed (${boutTimeline.length})`
+                            : `Locked (${boutTimeline.length})`
+                          : `Timeline${boutTimeline.length > 0 ? ` (${boutTimeline.length})` : ''}`}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={manualUpdatingBout}
+                        onClick={() => void handleManualBackupUpdate()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 text-[#32835C] ${manualUpdatingBout ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        {manualUpdatingBout ? 'Saving...' : manualUpdatedRecently ? 'Saved' : 'Sync Bout'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowShortcutsModal(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[10px] border bg-[#FFFFFF] dark:bg-[#161616] border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] whitespace-nowrap"
+                      >
+                        <Keyboard className="w-3.5 h-3.5 text-[#B9954D]" aria-hidden="true" />
+                        Shortcuts (?)
+                      </button>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-[#E8E2D8] dark:border-[#1B1A17] text-[11px] text-[#716D65] dark:text-[#A8A298] font-mono-tabular flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span className="text-[#C83E35] dark:text-[#F26B61]">
+                        AKA: [1/2/3] +1/+2/+3 · [Q] -1 · [A/Z] Pen · [S] Senshu
+                      </span>
+                      <span>[Space] Hajime/Yame · [R] Reset · [C] Complete · [H] Hantei</span>
+                      <span className="text-[#2861CE] dark:text-[#6CA2FF]">
+                        AO: [8/9/0] +1/+2/+3 · [P] -1 · [K/M] Pen · [L] Senshu
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
-            <div className="rounded-xl bg-[#111827] border border-slate-800 p-16 text-center">
-              <ShieldAlert className="w-10 h-10 text-slate-600 mx-auto mb-3" aria-hidden="true" />
-              <h2 className="text-base font-bold text-slate-200">No Kumite bout loaded</h2>
-              <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
+            <div className="rounded-2xl bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] p-16 text-center shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
+              <ShieldAlert className="w-10 h-10 text-[#A09A90] dark:text-[#787268] mx-auto mb-3" aria-hidden="true" />
+              <h2 className="text-base font-bold text-[#27251F] dark:text-[#F5F2EB]">No Kumite bout loaded</h2>
+              <p className="text-sm text-[#716D65] dark:text-[#A8A298] mt-1 max-w-md mx-auto">
                 Choose a Kumite bout from the selector on the left to operate the ringside scoreboard, or click any Kata bout to launch the 5-judge Kata panel.
               </p>
             </div>
@@ -3923,19 +5559,19 @@ export function ScoreboardView({
           const allFiveCast = castCount === 5;
 
           return (
-            <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4">
+            <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4">
               <div
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="hantei-modal-title"
-                className="w-full max-w-lg rounded-xl bg-[#111827] border border-slate-700 p-6 shadow-2xl max-h-[92vh] overflow-y-auto scrollbar-thin"
+                className="w-full max-w-lg rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-6 shadow-[0_24px_60px_rgba(39,37,31,0.16)] max-h-[92vh] overflow-y-auto scrollbar-thin"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h2 id="hantei-modal-title" className="text-lg font-bold text-white">
+                    <h2 id="hantei-modal-title" className="text-lg font-bold text-[#27251F] dark:text-[#F5F2EB]">
                       Hantei Panel · 4 Judges + Shushin
                     </h2>
-                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                    <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-1 leading-relaxed">
                       Bout {activeEntry.bout.number} ({akaScore} - {aoScore}). Enter each panel official&apos;s flag/vote; majority (3+ of 5) automatically decides the winner.
                     </p>
                   </div>
@@ -3943,23 +5579,26 @@ export function ScoreboardView({
                     type="button"
                     onClick={() => setShowHanteiModal(false)}
                     aria-label="Close Hantei panel"
-                    className="p-1 text-slate-400 hover:text-white rounded"
+                    className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] rounded-lg transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                {appSettings.judgeKeypadsEnabled && (
-                  <div className="mt-3 rounded-lg bg-violet-950/35 border border-violet-700/60 px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                    <span className="text-violet-200 font-semibold">
+                {(appSettings.judgeKeypadsEnabled || judgeHanteiVotes.length > 0) && (
+                  <div className="mt-3 rounded-[10px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/45 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#8A692B] dark:text-[#DFBE76] font-semibold">
                       Tablet Votes Received:{' '}
-                      <strong className="font-mono-tabular text-white">
+                      <strong className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB]">
                         {
                           judgeHanteiVotes.filter(
                             (v) =>
-                              (!v.boutId || v.boutId === activeEntry.bout.id) &&
+                              (!v.boutId ||
+                                v.boutId.startsWith('mat_') ||
+                                v.boutId === activeEntry.bout.id) &&
                               (!activeEntry.bracket.tatami ||
-                                v.tatami === activeEntry.bracket.tatami),
+                                normalizeMatNumber(v.tatami) ===
+                                  normalizeMatNumber(activeEntry.bracket.tatami)),
                           ).length
                         }
                         /5
@@ -3971,16 +5610,19 @@ export function ScoreboardView({
                         const synced: Array<BoutSide | null> = [null, null, null, null, null];
                         for (const v of judgeHanteiVotes) {
                           if (
-                            (!v.boutId || v.boutId === activeEntry.bout.id) &&
+                            (!v.boutId ||
+                              v.boutId.startsWith('mat_') ||
+                              v.boutId === activeEntry.bout.id) &&
                             (!activeEntry.bracket.tatami ||
-                              v.tatami === activeEntry.bracket.tatami)
+                              normalizeMatNumber(v.tatami) ===
+                                normalizeMatNumber(activeEntry.bracket.tatami))
                           ) {
                             synced[v.judgeSlot - 1] = v.side;
                           }
                         }
                         setHanteiVotes(synced);
                       }}
-                      className="px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold text-[11px] transition-colors"
+                      className="px-2.5 py-1 rounded-lg bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] hover:bg-[#3A372F] dark:hover:bg-[#C9A45A] text-white font-bold text-[11px] transition-colors"
                     >
                       Import Tablet Votes
                     </button>
@@ -3992,17 +5634,17 @@ export function ScoreboardView({
                   <div
                     className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between ${
                       hanteiWinner === 'aka'
-                        ? 'bg-red-950/80 border-red-400 ring-1 ring-red-400/60'
-                        : 'bg-red-950/40 border-red-900/60'
+                        ? 'bg-[#FCEEEC] dark:bg-[#241010] border-[#C83E35] ring-1 ring-[#C83E35]/40'
+                        : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#C83E35]/35'
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="text-[11px] font-extrabold text-red-300">AKA (Red)</div>
-                      <div className="text-xs font-bold text-white truncate">
+                      <div className="text-[11px] font-extrabold text-[#C83E35] dark:text-[#F26B61]">AKA (Red)</div>
+                      <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] truncate">
                         {activeEntry.bout.aka?.name}
                       </div>
                     </div>
-                    <span className="text-2xl font-extrabold font-mono-tabular text-white pl-2">
+                    <span className="text-2xl font-extrabold font-mono-tabular text-[#C83E35] dark:text-[#F26B61] pl-2">
                       {akaHanteiCount}
                     </span>
                   </div>
@@ -4010,17 +5652,17 @@ export function ScoreboardView({
                   <div
                     className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between ${
                       hanteiWinner === 'ao'
-                        ? 'bg-blue-950/80 border-blue-400 ring-1 ring-blue-400/60'
-                        : 'bg-blue-950/40 border-blue-900/60'
+                        ? 'bg-[#EDF3FC] dark:bg-[#0E1A2E] border-[#2861CE] ring-1 ring-[#2861CE]/40'
+                        : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#2861CE]/35'
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="text-[11px] font-extrabold text-blue-300">AO (Blue)</div>
-                      <div className="text-xs font-bold text-white truncate">
+                      <div className="text-[11px] font-extrabold text-[#2861CE] dark:text-[#6CA2FF]">AO (Blue)</div>
+                      <div className="text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] truncate">
                         {activeEntry.bout.ao?.name}
                       </div>
                     </div>
-                    <span className="text-2xl font-extrabold font-mono-tabular text-white pl-2">
+                    <span className="text-2xl font-extrabold font-mono-tabular text-[#2861CE] dark:text-[#6CA2FF] pl-2">
                       {aoHanteiCount}
                     </span>
                   </div>
@@ -4034,22 +5676,22 @@ export function ScoreboardView({
                     return (
                       <div
                         key={roleLabel}
-                        className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg border ${
+                        className={`flex items-center justify-between gap-3 px-3 py-2 rounded-[10px] border ${
                           isShushin
-                            ? 'bg-amber-950/25 border-amber-500/50'
-                            : 'bg-slate-900/80 border-slate-800'
+                            ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/50'
+                            : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#E8E2D8] dark:border-[#22201D]'
                         }`}
                       >
                         <div className="flex items-center gap-2">
                           <span
                             className={`text-xs font-extrabold font-mono-tabular ${
-                              isShushin ? 'text-amber-300' : 'text-slate-200'
+                              isShushin ? 'text-[#8A692B] dark:text-[#DFBE76]' : 'text-[#27251F] dark:text-[#F5F2EB]'
                             }`}
                           >
                             {roleLabel}
                           </span>
                           {isShushin && (
-                            <span className="text-[10px] font-semibold text-amber-200/80">
+                            <span className="text-[10px] font-semibold text-[#9C6C22] dark:text-[#EAB354]">
                               (Center Referee)
                             </span>
                           )}
@@ -4064,10 +5706,10 @@ export function ScoreboardView({
                                 return next;
                               })
                             }
-                            className={`py-1.5 rounded text-xs font-bold transition-all ${
+                            className={`py-1.5 rounded-lg text-xs font-bold transition-all ${
                               vote === 'aka'
-                                ? 'bg-red-600 text-white ring-2 ring-red-400'
-                                : 'bg-red-950/40 text-red-300/85 hover:bg-red-900/50 border border-red-900/50'
+                                ? 'bg-[#C83E35] text-white ring-2 ring-[#C83E35]/40'
+                                : 'bg-[#FCEEEC] dark:bg-[#241010] text-[#C83E35] dark:text-[#F26B61] hover:bg-[#F9DDD9] dark:hover:bg-[#331616] border border-[#C83E35]/30'
                             }`}
                           >
                             AKA
@@ -4081,10 +5723,10 @@ export function ScoreboardView({
                                 return next;
                               })
                             }
-                            className={`py-1.5 rounded text-xs font-bold transition-all ${
+                            className={`py-1.5 rounded-lg text-xs font-bold transition-all ${
                               vote === 'ao'
-                                ? 'bg-blue-600 text-white ring-2 ring-blue-400'
-                                : 'bg-blue-950/40 text-blue-300/85 hover:bg-blue-900/50 border border-blue-900/50'
+                                ? 'bg-[#2861CE] text-white ring-2 ring-[#2861CE]/40'
+                                : 'bg-[#EDF3FC] dark:bg-[#0E1A2E] text-[#2861CE] dark:text-[#6CA2FF] hover:bg-[#DCE7F9] dark:hover:bg-[#152542] border border-[#2861CE]/30'
                             }`}
                           >
                             AO
@@ -4096,20 +5738,20 @@ export function ScoreboardView({
                 </div>
 
                 {/* Decision Status & Actions */}
-                <div className="mt-4 rounded-lg bg-slate-900 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between text-xs">
-                  <span className="text-slate-300">
-                    Votes Cast: <strong className="font-mono-tabular text-white">{castCount}/5</strong>
+                <div className="mt-4 rounded-[10px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] px-3.5 py-2.5 flex items-center justify-between text-xs">
+                  <span className="text-[#716D65] dark:text-[#A8A298]">
+                    Votes Cast: <strong className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB]">{castCount}/5</strong>
                   </span>
                   {hanteiWinner ? (
                     <span
                       className={`font-extrabold ${
-                        hanteiWinner === 'aka' ? 'text-red-300' : 'text-blue-300'
+                        hanteiWinner === 'aka' ? 'text-[#C83E35] dark:text-[#F26B61]' : 'text-[#2861CE] dark:text-[#6CA2FF]'
                       }`}
                     >
                       Winner: {hanteiWinner.toUpperCase()} ({akaHanteiCount} - {aoHanteiCount})
                     </span>
                   ) : (
-                    <span className="text-slate-400">Select all 5 votes (or 3+ majority)</span>
+                    <span className="text-[#716D65] dark:text-[#A8A298]">Select all 5 votes (or 3+ majority)</span>
                   )}
                 </div>
 
@@ -4125,12 +5767,12 @@ export function ScoreboardView({
                           : `Hantei (${akaHanteiCount}-${aoHanteiCount})`;
                       void handleManualWinner(hanteiWinner, reason);
                     }}
-                    className={`flex-1 px-4 py-2.5 rounded-lg text-sm font-extrabold text-white transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                    className={`flex-1 px-4 py-2.5 rounded-[10px] text-sm font-extrabold text-white transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                       hanteiWinner === 'aka'
-                        ? 'bg-red-600 hover:bg-red-500'
+                        ? 'bg-[#C83E35] hover:bg-[#B2332B]'
                         : hanteiWinner === 'ao'
-                          ? 'bg-blue-600 hover:bg-blue-500'
-                          : 'bg-emerald-600'
+                          ? 'bg-[#2861CE] hover:bg-[#2050AE]'
+                          : 'bg-[#32835C]'
                     }`}
                   >
                     {hanteiWinner
@@ -4142,7 +5784,7 @@ export function ScoreboardView({
                   <button
                     type="button"
                     onClick={() => setHanteiVotes(Array(5).fill(null))}
-                    className="px-3 py-2.5 rounded-lg text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700"
+                    className="px-3 py-2.5 rounded-[10px] text-xs font-semibold text-[#716D65] dark:text-[#A8A298] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] border border-[#D8D0C2] dark:border-[#302D28]"
                   >
                     Clear
                   </button>
@@ -4151,7 +5793,7 @@ export function ScoreboardView({
                 <button
                   type="button"
                   onClick={() => void handleStartKumiteRound2()}
-                  className="w-full mt-3 px-4 py-2 text-xs font-semibold text-amber-300 bg-amber-950/40 hover:bg-amber-900/50 border border-amber-700/60 rounded-lg transition-colors"
+                  className="w-full mt-3 px-4 py-2 text-xs font-semibold text-[#8A692B] dark:text-[#DFBE76] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#B9954D]/45 rounded-[10px] transition-colors"
                 >
                   Run Round {tieBreakRound + 1} (Tie-Break) Instead
                 </button>
@@ -4159,7 +5801,7 @@ export function ScoreboardView({
                 <button
                   type="button"
                   onClick={() => setShowHanteiModal(false)}
-                  className="w-full mt-2 px-4 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors"
+                  className="w-full mt-2 px-4 py-2 text-xs font-medium text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] transition-colors"
                 >
                   Cancel and return to console
                 </button>
@@ -4270,22 +5912,22 @@ export function ScoreboardView({
       {/* KEYBOARD SHORTCUTS REFERENCE MODAL */}
       {showShortcutsModal && (
         <div
-          className="fixed inset-0 z-[55] flex items-center justify-center bg-black/75 p-4"
+          className="fixed inset-0 z-[55] flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4"
           onClick={() => setShowShortcutsModal(false)}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Kumite Scoreboard Keyboard Shortcuts"
-            className="w-full max-w-2xl rounded-xl bg-[#111827] border border-slate-700 p-6 shadow-2xl"
+            className="w-full max-w-2xl rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-6 shadow-[0_24px_60px_rgba(39,37,31,0.16)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+            <div className="flex items-center justify-between pb-3 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
               <div>
-                <h3 className="text-base font-bold text-white">
+                <h3 className="text-base font-bold text-[#27251F] dark:text-[#F5F2EB]">
                   Kumite Scoreboard &amp; Arena Keyboard Shortcuts
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
+                <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
                   Works directly on this scoreboard console and inside Arena Display (TV Mode).
                 </p>
               </div>
@@ -4293,7 +5935,7 @@ export function ScoreboardView({
                 type="button"
                 onClick={() => setShowShortcutsModal(false)}
                 aria-label="Close shortcuts dialog"
-                className="p-1 text-slate-400 hover:text-white rounded"
+                className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] rounded-lg transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4301,82 +5943,82 @@ export function ScoreboardView({
 
             <div className="grid sm:grid-cols-2 gap-5 mt-4 text-xs">
               <div className="space-y-2">
-                <div className="font-bold text-red-300">AKA (Red · Left)</div>
-                <div className="flex justify-between border-b border-slate-800/80 py-1">
-                  <span className="text-slate-300">Yuko (+1) / Waza (+2) / Ippon (+3)</span>
-                  <span className="font-mono-tabular text-white font-semibold">1 / 2 / 3</span>
+                <div className="font-bold text-[#C83E35] dark:text-[#F26B61]">AKA (Red · Left)</div>
+                <div className="flex justify-between border-b border-[#EEE9E0] dark:border-[#1B1A17] py-1">
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Yuko (+1) / Waza (+2) / Ippon (+3)</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">1 / 2 / 3</span>
                 </div>
-                <div className="flex justify-between border-b border-slate-800/80 py-1">
-                  <span className="text-slate-300">Subtract 1 Point</span>
-                  <span className="font-mono-tabular text-white font-semibold">Q</span>
+                <div className="flex justify-between border-b border-[#EEE9E0] dark:border-[#1B1A17] py-1">
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Subtract 1 Point</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">Q</span>
                 </div>
-                <div className="flex justify-between border-b border-slate-800/80 py-1">
-                  <span className="text-slate-300">Add / Undo Penalty</span>
-                  <span className="font-mono-tabular text-white font-semibold">A / Z</span>
+                <div className="flex justify-between border-b border-[#EEE9E0] dark:border-[#1B1A17] py-1">
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Add / Undo Penalty</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">A / Z</span>
                 </div>
                 <div className="flex justify-between py-1">
-                  <span className="text-slate-300">Toggle Senshu</span>
-                  <span className="font-mono-tabular text-white font-semibold">S</span>
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Toggle Senshu</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">S</span>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <div className="font-bold text-blue-300">AO (Blue · Right)</div>
-                <div className="flex justify-between border-b border-slate-800/80 py-1">
-                  <span className="text-slate-300">Yuko (+1) / Waza (+2) / Ippon (+3)</span>
-                  <span className="font-mono-tabular text-white font-semibold">8 / 9 / 0</span>
+                <div className="font-bold text-[#2861CE] dark:text-[#6CA2FF]">AO (Blue · Right)</div>
+                <div className="flex justify-between border-b border-[#EEE9E0] dark:border-[#1B1A17] py-1">
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Yuko (+1) / Waza (+2) / Ippon (+3)</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">8 / 9 / 0</span>
                 </div>
-                <div className="flex justify-between border-b border-slate-800/80 py-1">
-                  <span className="text-slate-300">Subtract 1 Point</span>
-                  <span className="font-mono-tabular text-white font-semibold">P</span>
+                <div className="flex justify-between border-b border-[#EEE9E0] dark:border-[#1B1A17] py-1">
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Subtract 1 Point</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">P</span>
                 </div>
-                <div className="flex justify-between border-b border-slate-800/80 py-1">
-                  <span className="text-slate-300">Add / Undo Penalty</span>
-                  <span className="font-mono-tabular text-white font-semibold">K / M</span>
+                <div className="flex justify-between border-b border-[#EEE9E0] dark:border-[#1B1A17] py-1">
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Add / Undo Penalty</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">K / M</span>
                 </div>
                 <div className="flex justify-between py-1">
-                  <span className="text-slate-300">Toggle Senshu</span>
-                  <span className="font-mono-tabular text-white font-semibold">L</span>
+                  <span className="text-[#716D65] dark:text-[#A8A298]">Toggle Senshu</span>
+                  <span className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-semibold">L</span>
                 </div>
               </div>
             </div>
 
-            <div className="mt-5 pt-4 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                <div className="font-mono-tabular text-white font-bold">Space</div>
-                <div className="text-slate-400 mt-0.5">Start / Pause</div>
+            <div className="mt-5 pt-4 border-t border-[#EEE9E0] dark:border-[#1B1A17] grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+              <div className="bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] px-3 py-2">
+                <div className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-bold">Space</div>
+                <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Start / Pause</div>
               </div>
-              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                <div className="font-mono-tabular text-white font-bold">R</div>
-                <div className="text-slate-400 mt-0.5">Reset Clock</div>
+              <div className="bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] px-3 py-2">
+                <div className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-bold">R</div>
+                <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Reset Clock</div>
               </div>
               {appSettings.arenaWalkoutEnabled && (
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                  <div className="font-mono-tabular text-white font-bold">W</div>
-                  <div className="text-slate-400 mt-0.5">Fight Card Walkout</div>
+                <div className="bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] px-3 py-2">
+                  <div className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-bold">W</div>
+                  <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Fight Card Walkout</div>
                 </div>
               )}
               {appSettings.videoReplayEnabled && (
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                  <div className="font-mono-tabular text-white font-bold">V</div>
-                  <div className="text-slate-400 mt-0.5">Instant Replay</div>
+                <div className="bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] px-3 py-2">
+                  <div className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-bold">V</div>
+                  <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Instant Replay</div>
                 </div>
               )}
-              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                <div className="font-mono-tabular text-emerald-300 font-bold">C</div>
-                <div className="text-slate-400 mt-0.5">Complete Bout</div>
+              <div className="bg-[#EBF5F0] dark:bg-[#0E2118] border border-[#32835C]/30 rounded-[10px] px-3 py-2">
+                <div className="font-mono-tabular text-[#296D4C] dark:text-[#5AD197] font-bold">C</div>
+                <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Complete Bout</div>
               </div>
-              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                <div className="font-mono-tabular text-amber-300 font-bold">H</div>
-                <div className="text-slate-400 mt-0.5">Hantei Panel</div>
+              <div className="bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/40 rounded-[10px] px-3 py-2">
+                <div className="font-mono-tabular text-[#8A692B] dark:text-[#DFBE76] font-bold">H</div>
+                <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Hantei Panel</div>
               </div>
-              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                <div className="font-mono-tabular text-white font-bold">T</div>
-                <div className="text-slate-400 mt-0.5">Arena Display</div>
+              <div className="bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] px-3 py-2">
+                <div className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-bold">T</div>
+                <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Arena Display</div>
               </div>
-              <div className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                <div className="font-mono-tabular text-white font-bold">? / Esc</div>
-                <div className="text-slate-400 mt-0.5">Toggle / Close</div>
+              <div className="bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] px-3 py-2">
+                <div className="font-mono-tabular text-[#27251F] dark:text-[#F5F2EB] font-bold">? / Esc</div>
+                <div className="text-[#716D65] dark:text-[#A8A298] mt-0.5">Toggle / Close</div>
               </div>
             </div>
           </div>

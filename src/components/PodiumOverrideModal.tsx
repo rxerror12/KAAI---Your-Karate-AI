@@ -143,31 +143,33 @@ export function PodiumOverrideModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="podium-modal-title"
-        className="w-full max-w-xl rounded-xl bg-[#111827] border border-slate-800 p-6 shadow-2xl max-h-[92vh] overflow-y-auto scrollbar-thin"
+        className="w-full max-w-xl rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-6 shadow-[0_24px_60px_rgba(39,37,31,0.16)] max-h-[92vh] overflow-y-auto scrollbar-thin"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
+        <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#EEE9E0] dark:border-[#1B1A17]">
           <div className="flex items-start gap-2.5">
-            <Medal className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" aria-hidden="true" />
+            <div className="w-9 h-9 rounded-[10px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#D8D0C2] dark:border-[#302D28] flex items-center justify-center shrink-0">
+              <Medal className="w-5 h-5 text-[#B9954D] dark:text-[#D9B76E]" aria-hidden="true" />
+            </div>
             <div>
-              <h2 id="podium-modal-title" className="text-lg font-bold text-white">
+              <h2 id="podium-modal-title" className="text-lg font-bold text-[#27251F] dark:text-[#F5F2EB]">
                 Podium &amp; Dual Bronze Mapping
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">{bracket.divisionName}</p>
+              <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">{bracket.divisionName}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close podium modal"
-            className="p-1 text-slate-400 hover:text-white rounded"
+            className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] rounded-[8px] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -176,13 +178,13 @@ export function PodiumOverrideModal({
         <form onSubmit={handleSave} className="space-y-4 mt-4">
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-amber-300 mb-1">
+              <label className="block text-xs font-semibold text-[#A7833D] dark:text-[#D4AF63] mb-1">
                 Gold (1st Place)
               </label>
               <select
                 value={goldId}
                 onChange={(e) => setGoldId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-amber-500/50 rounded-lg text-slate-100 focus:outline-none focus:border-amber-400"
+                className="w-full px-2.5 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#B9954D]/60 rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               >
                 <option value="">-- Unassigned --</option>
                 {options.map((c) => (
@@ -194,13 +196,13 @@ export function PodiumOverrideModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-[#716D65] dark:text-[#A8A298] mb-1">
                 Silver (2nd Place)
               </label>
               <select
                 value={silverId}
                 onChange={(e) => setSilverId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+                className="w-full px-2.5 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               >
                 <option value="">-- Unassigned --</option>
                 {options.map((c) => (
@@ -212,13 +214,13 @@ export function PodiumOverrideModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-orange-300 mb-1">
+              <label className="block text-xs font-semibold text-[#C28A35] dark:text-[#E5AC4E] mb-1">
                 Bronze 1 (3rd Place)
               </label>
               <select
                 value={bronze1Id}
                 onChange={(e) => setBronze1Id(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-orange-500/50 rounded-lg text-slate-100 focus:outline-none focus:border-orange-400"
+                className="w-full px-2.5 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#C28A35]/45 rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#C28A35]"
               >
                 <option value="">-- Unassigned --</option>
                 {options.map((c) => (
@@ -230,13 +232,13 @@ export function PodiumOverrideModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-orange-300 mb-1">
+              <label className="block text-xs font-semibold text-[#C28A35] dark:text-[#E5AC4E] mb-1">
                 Bronze 2 (3rd Place)
               </label>
               <select
                 value={bronze2Id}
                 onChange={(e) => setBronze2Id(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-orange-500/50 rounded-lg text-slate-100 focus:outline-none focus:border-orange-400"
+                className="w-full px-2.5 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#C28A35]/45 rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#C28A35]"
               >
                 <option value="">-- Unassigned --</option>
                 {options.map((c) => (
@@ -248,13 +250,13 @@ export function PodiumOverrideModal({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-400 mb-1">
+              <label className="block text-xs font-medium text-[#716D65] dark:text-[#A8A298] mb-1">
                 4th Place (Optional / Elimination Flow)
               </label>
               <select
                 value={fourthId}
                 onChange={(e) => setFourthId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+                className="w-full px-2.5 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] focus:outline-none focus:border-[#B9954D]"
               >
                 <option value="">-- Unassigned --</option>
                 {options.map((c) => (
@@ -267,43 +269,43 @@ export function PodiumOverrideModal({
           </div>
 
           {/* DUAL-AUTHORIZATION GATE */}
-          <div className="rounded-xl bg-slate-950/90 border border-amber-500/40 p-4 space-y-3 mt-4">
+          <div className="rounded-[16px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#D8D0C2] dark:border-[#302D28] p-4 space-y-3 mt-4">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#A7833D] dark:text-[#D4AF63]">
                 <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                 Dual-Authorization Required (Podium Lock)
               </div>
               <button
                 type="button"
                 onClick={onOpenSecuritySettings}
-                className="text-[11px] font-semibold text-blue-400 hover:text-blue-300"
+                className="text-[11px] font-semibold text-[#4776AD] dark:text-[#75ACE8] hover:underline"
               >
                 Password Settings
               </button>
             </div>
 
             {!dualAuthReady ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-950/40 border border-amber-700/60 p-3">
-                <div className="flex items-center gap-2 text-xs text-amber-200">
-                  <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#C28A35]/35 p-3">
+                <div className="flex items-center gap-2 text-xs text-[#27251F] dark:text-[#F5F2EB]">
+                  <ShieldAlert className="w-4 h-4 text-[#C28A35] dark:text-[#E5AC4E] shrink-0" aria-hidden="true" />
                   <span>Configure Tatami Manager and Official passwords in Settings first.</span>
                 </div>
                 <button
                   type="button"
                   onClick={onOpenSecuritySettings}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-lg transition-colors whitespace-nowrap"
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[8px] transition-colors whitespace-nowrap"
                 >
                   Configure Passwords
                 </button>
               </div>
             ) : (
               <div className="space-y-2">
-                <div className="text-[11px] text-emerald-300 font-semibold">
-                  🔓 Bout lock unlocked for this app session.
+                <div className="text-[11px] text-[#32835C] dark:text-[#4BC489] font-semibold">
+                  Bout lock unlocked for this app session.
                 </div>
                 <div className="grid sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    <label className="block text-[11px] font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1">
                       Tatami Manager Password
                     </label>
                     <input
@@ -312,11 +314,11 @@ export function PodiumOverrideModal({
                       value={tmPassword}
                       onChange={(e) => setTmPassword(e.target.value)}
                       placeholder="Manager approval"
-                      className="w-full px-3 py-2 text-xs bg-[#0B0F19] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-amber-400"
+                      className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    <label className="block text-[11px] font-medium text-[#27251F] dark:text-[#F5F2EB] mb-1">
                       Official Password
                     </label>
                     <input
@@ -325,7 +327,7 @@ export function PodiumOverrideModal({
                       value={offPassword}
                       onChange={(e) => setOffPassword(e.target.value)}
                       placeholder="Official approval"
-                      className="w-full px-3 py-2 text-xs bg-[#0B0F19] border border-slate-700 rounded-lg text-white focus:outline-none focus:border-amber-400"
+                      className="w-full px-3 py-2 text-xs bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
                     />
                   </div>
                 </div>
@@ -334,24 +336,24 @@ export function PodiumOverrideModal({
           </div>
 
           {error && (
-            <div className="text-xs text-red-300 bg-red-950/60 border border-red-800 rounded-lg px-3 py-2">
+            <div className="text-xs text-[#C83E35] dark:text-[#F26B61] bg-[#C83E35]/10 border border-[#C83E35]/30 rounded-[10px] px-3 py-2 font-medium">
               {error}
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EEE9E0] dark:border-[#1B1A17]">
             {bracket.podiumOverrides ? (
               <button
                 type="button"
                 disabled={saving || !dualAuthReady}
                 onClick={() => void submitWithOverrides(null)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-300 bg-amber-950/40 hover:bg-amber-900/50 border border-amber-800/70 rounded-lg transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#A7833D] dark:text-[#D4AF63] bg-[#F5F0E5] dark:bg-[#1C1810] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors disabled:opacity-50"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 Reset to Auto Mapping
               </button>
             ) : (
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-[#A09A90] dark:text-[#787268]">
                 Auto-mapped from Final &amp; Semifinals
               </span>
             )}
@@ -360,14 +362,14 @@ export function PodiumOverrideModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors"
+                className="px-4 py-2 text-sm font-medium text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving || !dualAuthReady}
-                className="px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors"
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] disabled:opacity-50 rounded-[10px] transition-colors"
               >
                 {saving ? 'Saving...' : 'Authorize & Save Podium'}
               </button>

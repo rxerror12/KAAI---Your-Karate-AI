@@ -6,7 +6,8 @@ import type {
   TournamentState,
 } from '../types';
 import type { LiveArenaSnapshot } from './arenaSync';
-import { hasActiveBackendServer, resolveApiUrl, resolveWsUrl } from './serverEndpoint';
+
+const COACH_REQUESTS_STORAGE_KEY = 'kaai_coach_requests_v1';
 
 export interface CoachStateResponse {
   requests: CoachRequest[];
@@ -41,16 +42,33 @@ export type CoachWsMessage =
       arenaSnapshot: LiveArenaSnapshot | null;
     };
 
-export function getCoachWebSocketUrl(): string | null {
-  return resolveWsUrl('/ws/coach');
+function readLocalCoachRequests(): CoachRequest[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(COACH_REQUESTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CoachRequest[]) : [];
+  } catch {
+    return [];
+  }
 }
 
-export async function fetchCoachState(tatami?: string): Promise<CoachStateResponse | null> {
-  if (typeof window === 'undefined' || !hasActiveBackendServer()) return null;
-  const query = tatami ? `?tatami=${encodeURIComponent(tatami)}` : '';
-  const res = await fetch(resolveApiUrl(`/api/coach/state${query}`), { cache: 'no-store' });
-  if (!res.ok) throw new Error('Failed to load coach state.');
-  return (await res.json()) as CoachStateResponse;
+function writeLocalCoachRequests(requests: CoachRequest[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(COACH_REQUESTS_STORAGE_KEY, JSON.stringify(requests.slice(0, 100)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getCoachWebSocketUrl(): string | null {
+  return null;
+}
+
+export async function fetchCoachState(_tatami?: string): Promise<CoachStateResponse | null> {
+  return null;
 }
 
 export async function submitCoachRequest(payload: {
@@ -64,20 +82,25 @@ export async function submitCoachRequest(payload: {
   dojo: string;
   note: string;
 }): Promise<CoachRequest> {
-  const res = await fetch(resolveApiUrl('/api/coach/requests'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    request?: CoachRequest;
-    error?: string;
+  const now = Date.now();
+  const request: CoachRequest = {
+    id: `cr_${now}_${Math.random().toString(36).slice(2, 7)}`,
+    tatami: payload.tatami,
+    boutId: payload.boutId,
+    boutNumber: payload.boutNumber,
+    divisionName: payload.divisionName,
+    side: payload.side,
+    type: payload.type,
+    status: 'pending',
+    coachName: payload.coachName,
+    dojo: payload.dojo,
+    note: payload.note,
+    createdAt: now,
+    resolvedAt: null,
   };
-  if (!res.ok || !data.request) {
-    throw new Error(data.error || 'Could not send request to the table.');
-  }
-  return data.request;
+  const next = [request, ...readLocalCoachRequests()];
+  writeLocalCoachRequests(next);
+  return request;
 }
 
 export async function resolveCoachRequest(
@@ -85,20 +108,21 @@ export async function resolveCoachRequest(
   status: Exclude<CoachRequestStatus, 'pending'>,
   resolutionNote?: string,
 ): Promise<CoachRequest> {
-  const res = await fetch(resolveApiUrl(`/api/coach/requests/${encodeURIComponent(id)}`), {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status, resolutionNote }),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    request?: CoachRequest;
-    error?: string;
-  };
-  if (!res.ok || !data.request) {
-    throw new Error(data.error || 'Could not update coach request.');
+  const existing = readLocalCoachRequests();
+  const idx = existing.findIndex((r) => r.id === id);
+  if (idx === -1) {
+    throw new Error('Could not find coach request.');
   }
-  return data.request;
+  const updated: CoachRequest = {
+    ...existing[idx],
+    status,
+    resolutionNote: resolutionNote ?? existing[idx].resolutionNote,
+    resolvedAt: Date.now(),
+  };
+  const next = [...existing];
+  next[idx] = updated;
+  writeLocalCoachRequests(next);
+  return updated;
 }
 
 export function subscribeCoachChannel(handlers: {
@@ -112,72 +136,11 @@ export function subscribeCoachChannel(handlers: {
   onArenaUpdate?: (snapshot: LiveArenaSnapshot | null) => void;
   onConnectionChange?: (connected: boolean) => void;
 }): () => void {
-  const wsUrl = getCoachWebSocketUrl();
-  if (!wsUrl) {
-    handlers.onConnectionChange?.(false);
-    return () => {};
-  }
-
-  let closed = false;
-  let socket: WebSocket | null = null;
-  let reconnectTimer: number | null = null;
-
-  const connect = () => {
-    if (closed) return;
-    try {
-      socket = new WebSocket(wsUrl);
-    } catch {
-      handlers.onConnectionChange?.(false);
-      reconnectTimer = window.setTimeout(connect, 2500);
-      return;
-    }
-
-    socket.onopen = () => {
-      if (closed) return;
-      handlers.onConnectionChange?.(true);
-    };
-
-    socket.onmessage = (event) => {
-      if (closed) return;
-      try {
-        const msg = JSON.parse(String(event.data)) as CoachWsMessage;
-        if (msg.event === 'init') {
-          handlers.onInit?.({
-            requests: Array.isArray(msg.requests) ? msg.requests : [],
-            arenaSnapshot: msg.arenaSnapshot ?? null,
-          });
-        } else if (msg.event === 'coach_request_created') {
-          handlers.onRequestCreated?.(msg.request, msg.requests);
-        } else if (msg.event === 'coach_request_updated') {
-          handlers.onRequestUpdated?.(msg.request, msg.requests);
-        } else if (msg.event === 'coach_requests_cleared') {
-          handlers.onRequestsCleared?.(msg.requests);
-        } else if (msg.event === 'arena_update') {
-          handlers.onArenaUpdate?.(msg.arenaSnapshot ?? null);
-        }
-      } catch {
-        // Ignore malformed message
-      }
-    };
-
-    socket.onclose = () => {
-      if (closed) return;
-      handlers.onConnectionChange?.(false);
-      reconnectTimer = window.setTimeout(connect, 2200);
-    };
-
-    socket.onerror = () => {
-      socket?.close();
-    };
-  };
-
-  connect();
-
-  return () => {
-    closed = true;
-    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
-      socket.close();
-    }
-  };
+  handlers.onConnectionChange?.(false);
+  handlers.onInit?.({
+    requests: readLocalCoachRequests(),
+    arenaSnapshot: null,
+  });
+  return () => {};
 }
+

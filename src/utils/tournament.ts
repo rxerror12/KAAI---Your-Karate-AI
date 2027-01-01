@@ -39,13 +39,29 @@ export function assignKataDivision(
   dob: string,
   kataDivisions: Division[],
   cutoffDate?: string | null,
+  isTeam = false,
 ): string {
   const age = calcAge(dob, cutoffDate);
   if (age === null) return 'Unknown';
-  const div = kataDivisions.find(
-    (d) => d.gender === gender && age >= d.minAge && age <= d.maxAge,
-  );
-  return div ? div.name : 'No Division';
+  const pool = kataDivisions.filter((d) => Boolean(d.isTeam) === Boolean(isTeam));
+  const exact =
+    pool.find((d) => d.gender === gender && age >= d.minAge && age <= d.maxAge) ??
+    (isTeam
+      ? pool.find(
+          (d) =>
+            (d.gender === 'Mixed' || gender === 'Mixed') &&
+            age >= d.minAge &&
+            age <= d.maxAge,
+        )
+      : undefined);
+  if (exact) return exact.name;
+  if (isTeam) {
+    const genderFallback =
+      pool.find((d) => d.gender === gender || d.gender === 'Mixed' || gender === 'Mixed') ??
+      undefined;
+    if (genderFallback) return genderFallback.name;
+  }
+  return 'No Division';
 }
 
 export function assignKumiteDivision(
@@ -54,17 +70,39 @@ export function assignKumiteDivision(
   weight: number,
   kumiteDivisions: Division[],
   cutoffDate?: string | null,
+  isTeam = false,
 ): string {
   const age = calcAge(dob, cutoffDate);
-  if (age === null || Number.isNaN(weight)) return 'Unknown';
+  if (age === null || (!isTeam && Number.isNaN(weight))) return 'Unknown';
 
-  const candidates = kumiteDivisions
+  const pool = kumiteDivisions.filter((d) => Boolean(d.isTeam) === Boolean(isTeam));
+  const sortWeight = (a: Division, b: Division) => {
+    const aw = a.maxWeight === 0 ? Infinity : a.maxWeight;
+    const bw = b.maxWeight === 0 ? Infinity : b.maxWeight;
+    return aw - bw;
+  };
+  const exactCandidates = pool
     .filter((d) => d.gender === gender && age >= d.minAge && age <= d.maxAge)
-    .sort((a, b) => {
-      const aw = a.maxWeight === 0 ? Infinity : a.maxWeight;
-      const bw = b.maxWeight === 0 ? Infinity : b.maxWeight;
-      return aw - bw;
-    });
+    .sort(sortWeight);
+  const mixedCandidates = isTeam
+    ? pool
+        .filter(
+          (d) =>
+            (d.gender === 'Mixed' || gender === 'Mixed') &&
+            age >= d.minAge &&
+            age <= d.maxAge,
+        )
+        .sort(sortWeight)
+    : [];
+  const candidates = exactCandidates.length > 0 ? exactCandidates : mixedCandidates;
+
+  if (isTeam) {
+    if (candidates[0]) return candidates[0].name;
+    const genderFallback = pool.find(
+      (d) => d.gender === gender || d.gender === 'Mixed' || gender === 'Mixed',
+    );
+    return genderFallback ? genderFallback.name : 'No Division';
+  }
 
   const div = candidates.find((d) => d.maxWeight === 0 || weight <= d.maxWeight);
   return div ? div.name : 'No Division';
@@ -239,6 +277,8 @@ export interface DivisionSeed {
   minAge: number;
   maxAge: number;
   maxWeight: number;
+  isTeam?: boolean;
+  teamSize?: number;
 }
 
 export const WKF_STANDARD_DIVISIONS: DivisionSeed[] = [
@@ -294,9 +334,21 @@ export const WKF_STANDARD_DIVISIONS: DivisionSeed[] = [
   { discipline: 'kumite', name: 'Senior Female Kumite -61kg', gender: 'Female', minAge: 18, maxAge: 999, maxWeight: 61 },
   { discipline: 'kumite', name: 'Senior Female Kumite -68kg', gender: 'Female', minAge: 18, maxAge: 999, maxWeight: 68 },
   { discipline: 'kumite', name: 'Senior Female Kumite +68kg', gender: 'Female', minAge: 18, maxAge: 999, maxWeight: 0 },
+
+  // Team Kata (WKF 3-athlete synchronized squads)
+  { discipline: 'kata', name: 'Cadet / Junior Male Team Kata (14-17)', gender: 'Male', minAge: 14, maxAge: 17, maxWeight: 0, isTeam: true, teamSize: 3 },
+  { discipline: 'kata', name: 'Cadet / Junior Female Team Kata (14-17)', gender: 'Female', minAge: 14, maxAge: 17, maxWeight: 0, isTeam: true, teamSize: 3 },
+  { discipline: 'kata', name: 'Senior Male Team Kata (18+)', gender: 'Male', minAge: 18, maxAge: 999, maxWeight: 0, isTeam: true, teamSize: 3 },
+  { discipline: 'kata', name: 'Senior Female Team Kata (18+)', gender: 'Female', minAge: 18, maxAge: 999, maxWeight: 0, isTeam: true, teamSize: 3 },
+
+  // Team Kumite (WKF 3 or 5-bout team matches)
+  { discipline: 'kumite', name: 'Junior Male Team Kumite (16-17)', gender: 'Male', minAge: 16, maxAge: 17, maxWeight: 0, isTeam: true, teamSize: 3 },
+  { discipline: 'kumite', name: 'Junior Female Team Kumite (16-17)', gender: 'Female', minAge: 16, maxAge: 17, maxWeight: 0, isTeam: true, teamSize: 3 },
+  { discipline: 'kumite', name: 'Senior Male Team Kumite (18+)', gender: 'Male', minAge: 18, maxAge: 999, maxWeight: 0, isTeam: true, teamSize: 5 },
+  { discipline: 'kumite', name: 'Senior Female Team Kumite (18+)', gender: 'Female', minAge: 18, maxAge: 999, maxWeight: 0, isTeam: true, teamSize: 3 },
 ];
 
-function getBoutLoser(aka: BoutCompetitor | null, ao: BoutCompetitor | null, winner: BoutCompetitor | null): BoutCompetitor | null {
+export function getBoutLoser(aka: BoutCompetitor | null, ao: BoutCompetitor | null, winner: BoutCompetitor | null): BoutCompetitor | null {
   if (!winner) return null;
   if (aka && !aka.isBye && aka.id !== winner.id) return aka;
   if (ao && !ao.isBye && ao.id !== winner.id) return ao;
@@ -519,6 +571,119 @@ export function computeKataPoolPodium(entries: KataPoolScoreEntry[]): PodiumSlot
   };
 }
 
+export interface RepechagePoolEntry {
+  round: number;
+  roundLabel: string;
+  boutNumber: number;
+  competitor: BoutCompetitor;
+}
+
+export interface RepechagePoolResult {
+  side: 'A' | 'B';
+  finalist: BoutCompetitor | null;
+  losersInOrder: RepechagePoolEntry[];
+  bronzeMatch: {
+    aka: BoutCompetitor | null;
+    ao: BoutCompetitor | null;
+    winner: BoutCompetitor | null;
+  } | null;
+}
+
+export interface BracketRepechageSummary {
+  enabled: boolean;
+  poolA: RepechagePoolResult;
+  poolB: RepechagePoolResult;
+}
+
+function getPoolRoundName(roundIdx: number, totalRounds: number): string {
+  const fromEnd = totalRounds - roundIdx;
+  if (fromEnd === 1) return 'Final';
+  if (fromEnd === 2) return 'Semifinal';
+  if (fromEnd === 3) return 'Quarterfinal';
+  return `Round ${roundIdx + 1}`;
+}
+
+function traceFinalistLosers(
+  bracket: Bracket,
+  side: 'A' | 'B',
+  finalist: BoutCompetitor | null,
+): RepechagePoolResult {
+  if (!finalist || finalist.isBye || bracket.rounds.length < 2) {
+    return { side, finalist, losersInOrder: [], bronzeMatch: null };
+  }
+
+  const totalRounds = bracket.rounds.length;
+  const losersInOrder: RepechagePoolEntry[] = [];
+
+  for (let rIdx = 0; rIdx < totalRounds - 1; rIdx++) {
+    const round = bracket.rounds[rIdx];
+    for (const bout of round) {
+      if (bout.isBye || !bout.winner || bout.winner.id !== finalist.id) continue;
+      const loser = getBoutLoser(bout.aka, bout.ao, bout.winner);
+      if (loser && !loser.isBye) {
+        losersInOrder.push({
+          round: rIdx + 1,
+          roundLabel: getPoolRoundName(rIdx, totalRounds),
+          boutNumber: bout.number,
+          competitor: loser,
+        });
+      }
+    }
+  }
+
+  const bronzeMatch =
+    losersInOrder.length >= 2
+      ? {
+          aka: losersInOrder[losersInOrder.length - 2].competitor,
+          ao: losersInOrder[losersInOrder.length - 1].competitor,
+          winner: null,
+        }
+      : losersInOrder.length === 1
+        ? {
+            aka: losersInOrder[0].competitor,
+            ao: null,
+            winner: null,
+          }
+        : null;
+
+  return { side, finalist, losersInOrder, bronzeMatch };
+}
+
+/**
+ * Computes WKF Repechage A and Repechage B pools from the main single-elimination tree.
+ * Pool A feeds the Final's AKA side; Pool B feeds the Final's AO side.
+ */
+export function computeRepechagePools(
+  bracket: Bracket,
+  defaultRepechageEnabled = true,
+): BracketRepechageSummary {
+  const isKataPool = bracket.discipline === 'kata' && (bracket.kataMode ?? 'pool') === 'pool';
+  const enabled =
+    !isKataPool &&
+    (typeof bracket.repechageEnabled === 'boolean'
+      ? bracket.repechageEnabled
+      : defaultRepechageEnabled);
+
+  if (!enabled || bracket.rounds.length < 2) {
+    return {
+      enabled: false,
+      poolA: { side: 'A', finalist: null, losersInOrder: [], bronzeMatch: null },
+      poolB: { side: 'B', finalist: null, losersInOrder: [], bronzeMatch: null },
+    };
+  }
+
+  const finalRound = bracket.rounds[bracket.rounds.length - 1] ?? [];
+  const finalBout = finalRound.find((b) => !b.isThirdPlace) ?? finalRound[0];
+  const finalistA = finalBout?.aka && !finalBout.aka.isBye ? finalBout.aka : null;
+  const finalistB = finalBout?.ao && !finalBout.ao.isBye ? finalBout.ao : null;
+
+  return {
+    enabled: true,
+    poolA: traceFinalistLosers(bracket, 'A', finalistA),
+    poolB: traceFinalistLosers(bracket, 'B', finalistB),
+  };
+}
+
 export function computeBracketPodium(bracket: Bracket): PodiumSlots {
   const isKataPool = bracket.discipline === 'kata' && (bracket.kataMode ?? 'pool') === 'pool';
 
@@ -552,6 +717,8 @@ export function computeBracketPodium(bracket: Bracket): PodiumSlots {
         fourth = getBoutLoser(thirdPlaceBout.aka, thirdPlaceBout.ao, thirdPlaceBout.winner);
       }
     } else if (rounds.length >= 2) {
+      // Both WKF repechage (2 pools -> 2 bronzes) and straight KO (shared bronze)
+      // award two bronze medals from the two halves.
       const semiRound = rounds[rounds.length - 2];
       const sf0 = semiRound[0];
       const sf1 = semiRound[1];

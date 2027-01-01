@@ -749,6 +749,9 @@ export function generateBrackets(options?: {
   defaultKumiteDurationSec?: number;
   defaultKumitePointGap?: number;
   sameDojoSeparationEnabled?: boolean;
+  repechageEnabled?: boolean;
+  categoryRepechageOverrides?: Record<string, boolean>;
+  categoryKataModeOverrides?: Record<string, KataJudgingMode>;
 }): { bracketCount: number; totalBouts: number } {
   const defaultKataMode: KataJudgingMode =
     options?.defaultKataMode === 'points' || options?.defaultKataMode === 'flags'
@@ -955,13 +958,18 @@ export function generateBrackets(options?: {
         });
       }
 
+      const effectiveKataMode =
+        discipline === 'kata'
+          ? (options?.categoryKataModeOverrides?.[divisionName] ?? defaultKataMode)
+          : null;
+
       insertBracket.run(
         bracketId,
         discipline,
         divisionName,
         divAthletes.length,
         bracketBoutCount,
-        discipline === 'kata' ? defaultKataMode : null,
+        effectiveKataMode,
         now,
       );
 

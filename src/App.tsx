@@ -1,28 +1,70 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
+  Activity,
+  AlertTriangle,
   Award,
+  BarChart3,
+  CheckCircle2,
+  CloudOff,
   CreditCard,
+  Crown,
   GitBranch,
   Layers,
   LayoutDashboard,
+  Loader2,
+  LogOut,
   MapPin,
   Monitor,
   QrCode,
-  Server,
+  RefreshCw,
+  Scale,
+  Share2,
+  ShieldCheck,
   Sliders,
   Smartphone,
   Swords,
   Tablet,
+  UserCheck,
   Users,
 } from 'lucide-react';
-import { api } from './api';
+import { api, clearCloudLoadGate } from './api';
+import {
+  auth,
+  getActiveCloudTournamentId,
+  readPendingVerification,
+  writePendingVerification,
+  type PendingVerificationState,
+} from './lib/firebase';
+import {
+  kataModeToScoringType,
+  saveTournamentToCloud,
+} from './lib/firestoreSync';
+import { checkUserSuspendedStatus } from './lib/operatorApi';
+import { getWorkspaceUserProfile } from './lib/workspaceUsersApi';
 import { ArenaDisplayModal, SpectatorArenaPage } from './components/ArenaDisplayModal';
 import { AthleteProfilePage } from './components/AthleteProfilePage';
 import { AthletesView } from './components/AthletesView';
+import { AuthGateScreen } from './components/AuthGateScreen';
 import { BracketsView } from './components/BracketsView';
 import { DashboardView, type ViewId } from './components/DashboardView';
 import { DivisionsView } from './components/DivisionsView';
 import { HighlightsView } from './components/HighlightsView';
+import { BroadcastOverlayModal } from './components/BroadcastOverlayModal';
+import {
+  BroadcastOverlayPage,
+  isBroadcastOverlayMode,
+} from './components/BroadcastOverlayPage';
+import {
+  DirectorSwitcherPage,
+  isDirectorMode,
+} from './components/DirectorSwitcherPage';
+import { JudgeAnalyticsView } from './components/JudgeAnalyticsView';
+import { isPublicResultsMode, PublicResultsPage } from './components/PublicResultsPage';
+import {
+  isOperatorPortalMode,
+  OperatorPortalPage,
+} from './components/OperatorPortalPage';
 import { KataCategoryPoolModal } from './components/KataCategoryPoolModal';
 import { KataScoreModal } from './components/KataScoreModal';
 import {
@@ -37,7 +79,12 @@ import { AppResetConfirmModal } from './components/AppResetConfirmModal';
 import { PodiumCeremonyModal } from './components/PodiumCeremonyModal';
 import { IdStudioView } from './components/IdStudioView';
 import { CertificateStudioView } from './components/CertificateStudioView';
+import { CertificateVerifyPage } from './components/CertificateVerifyPage';
+import { GrandChampionshipView } from './components/GrandChampionshipView';
+import { SocialStudioView } from './components/SocialStudioView';
 import { SettingsView } from './components/SettingsView';
+import { StaffView } from './components/StaffView';
+import { TeamAccessView } from './components/TeamAccessView';
 import {
   isTatamiLobbyMode,
   TatamiLobbyPage,
@@ -58,7 +105,7 @@ import {
   SpectatorCompanionPage,
 } from './components/SpectatorCompanionPage';
 import { SpectatorCompanionQrModal } from './components/SpectatorCompanionQrModal';
-import { ServerHubModal } from './components/ServerHubModal';
+import { KaaiBrandLockup, KaaiEmblem } from './components/KaaiLogo';
 import { Toast, type ToastType } from './components/Toast';
 import type {
   Bout,
@@ -68,6 +115,7 @@ import type {
   BoutTimelineEntry,
   Bracket,
   BulkAthleteInput,
+  BulkStaffInput,
   DivisionDiscipline,
   Gender,
   KataJudgingMode,
@@ -75,10 +123,15 @@ import type {
   ManualBoutEditPayload,
   PodiumSlots,
   SecurityStatus,
+  StaffMember,
+  SyncStateInfo,
+  TeamKumiteSeries,
   TournamentState,
 } from './types';
 import {
+  applyThemeToDocument,
   loadAppSettings,
+  saveAppSettings,
   subscribeAppSettings,
   type AppSettings,
 } from './utils/appSettings';
@@ -92,19 +145,41 @@ import {
   readStoredLiveArena,
 } from './utils/arenaSync';
 import { isAthleteProfileMode } from './utils/athleteStats';
+import { isCertificateVerifyMode } from './utils/certVerification';
+import type { SocialCardPreset } from './utils/socialCardGenerator';
 import { updateServerJudgeSettings } from './utils/judgeSync';
-import { getJoinedRemoteServerUrl } from './utils/serverEndpoint';
+import {
+  bulkAddStaffMembers,
+  clearAllStaff,
+  createStaffMember,
+  deleteStaffMember,
+  loadStaffList,
+  subscribeStaffChanges,
+  updateStaffMember,
+} from './utils/staffStorage';
+import {
+  canAccessView,
+  clearActiveWorkspaceOwnerUid,
+  formatWorkspaceRoleLabel,
+  resolveEffectiveAllowedViews,
+  resolveWorkspaceUid,
+  setActiveWorkspaceOwnerUid,
+  type WorkspaceUserProfile,
+} from './utils/workspaceRoles';
 
-const NAV_GROUPS: Array<{
+type NavGroup = {
   title: string;
   items: Array<{ id: ViewId; label: string; icon: typeof LayoutDashboard }>;
-}> = [
+};
+
+const BASE_NAV_GROUPS: NavGroup[] = [
   {
     title: 'Operations',
     items: [
       { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
       { id: 'divisions', label: 'Divisions', icon: Layers },
       { id: 'athletes', label: 'Athletes', icon: Users },
+      { id: 'staff', label: 'Referees & Volunteers', icon: UserCheck },
       { id: 'brackets', label: 'Brackets', icon: GitBranch },
     ],
   },
@@ -113,6 +188,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'tatami', label: 'Tatami Mats', icon: MapPin },
       { id: 'scoreboard', label: 'Scoreboard', icon: Swords },
+      { id: 'grand-championship', label: 'Grand Championship', icon: Crown },
       { id: 'highlights', label: 'Highlights', icon: Award },
     ],
   },
@@ -121,15 +197,26 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'id-studio', label: 'ID Studio', icon: CreditCard },
       { id: 'certificate-studio', label: 'Certificate Studio', icon: Award },
+      { id: 'social-studio', label: 'Social & Press Studio', icon: Share2 },
     ],
   },
   {
     title: 'System',
-    items: [{ id: 'settings', label: 'Settings', icon: Sliders }],
+    items: [
+      { id: 'team-access', label: 'Team & Access', icon: ShieldCheck },
+      { id: 'settings', label: 'Settings', icon: Sliders },
+    ],
   },
 ];
 
-const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+const METRICS_NAV_GROUP: NavGroup = {
+  title: 'Metrics',
+  items: [
+    { id: 'judge-analytics', label: 'Judge Analytics', icon: BarChart3 },
+    { id: 'metrics-latency', label: 'Latency & Sync', icon: Activity },
+    { id: 'metrics-bias', label: 'Bias & Spread', icon: Scale },
+  ],
+};
 
 export default function App() {
   if (isJudgeKeypadMode()) {
@@ -150,6 +237,21 @@ export default function App() {
   if (isAthleteProfileMode()) {
     return <AthleteProfilePage />;
   }
+  if (isPublicResultsMode()) {
+    return <PublicResultsPage />;
+  }
+  if (isBroadcastOverlayMode()) {
+    return <BroadcastOverlayPage />;
+  }
+  if (isDirectorMode()) {
+    return <DirectorSwitcherPage />;
+  }
+  if (isCertificateVerifyMode()) {
+    return <CertificateVerifyPage />;
+  }
+  if (isOperatorPortalMode()) {
+    return <OperatorPortalPage />;
+  }
 
   return <MainTournamentApp />;
 }
@@ -161,11 +263,19 @@ function MainTournamentApp() {
     athletes: [],
     brackets: [],
   });
+  const [staffList, setStaffList] = useState<StaffMember[]>(() =>
+    loadStaffList(getActiveCloudTournamentId()),
+  );
+  const stateWithStaff = useMemo<TournamentState>(
+    () => ({ ...state, staff: staffList }),
+    [state, staffList],
+  );
   const [pendingSync, setPendingSync] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ViewId>('dashboard');
-  const [bracketFilter, setBracketFilter] = useState<'all' | 'kata' | 'kumite'>('all');
+  const [socialPreset, setSocialPreset] = useState<SocialCardPreset | null>(null);
+  const [bracketFilter, setBracketFilter] = useState<'all' | 'kata' | 'kumite' | 'teams'>('all');
   const [activeBoutId, setActiveBoutId] = useState<string | null>(null);
   const [kataModalTarget, setKataModalTarget] = useState<{
     bout: Bout;
@@ -190,11 +300,16 @@ function MainTournamentApp() {
   const [judgeQrTarget, setJudgeQrTarget] = useState<{ open: boolean; defaultTatami?: string | null }>({
     open: false,
   });
-  const [serverHubOpen, setServerHubOpen] = useState(false);
-  const [joinedRemoteUrl, setJoinedRemoteUrl] = useState<string | null>(() =>
-    getJoinedRemoteServerUrl(),
-  );
+  const [overlayModalTarget, setOverlayModalTarget] = useState<{
+    open: boolean;
+    defaultTatami?: string | null;
+  }>({ open: false });
   const [appSettings, setAppSettings] = useState<AppSettings>(() => loadAppSettings());
+  useEffect(() => {
+    if (!appSettings.teamEventsEnabled && bracketFilter === 'teams') {
+      setBracketFilter('all');
+    }
+  }, [appSettings.teamEventsEnabled, bracketFilter]);
   const [previewAthleteId, setPreviewAthleteId] = useState<string | null>(null);
   const [tatamiKataTarget, setTatamiKataTarget] = useState<{
     bracketId: string;
@@ -203,14 +318,123 @@ function MainTournamentApp() {
   const [winnerAnnouncement, setWinnerAnnouncement] =
     useState<WinnerAnnouncementData | null>(null);
   const [toast, setToast] = useState<{ message: string; type: ToastType } | null>(null);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [pendingVerification, setPendingVerification] = useState<PendingVerificationState | null>(
+    () => readPendingVerification(),
+  );
+  const [signupGateActive, setSignupGateActive] = useState(false);
+  const [suspendedState, setSuspendedState] = useState<{
+    suspended: boolean;
+    operatorNote: string;
+  } | null>(null);
+  const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceUserProfile | null>(null);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [syncState, setSyncState] = useState<SyncStateInfo>(() => api.getSyncState());
+  const [syncingNow, setSyncingNow] = useState(false);
+  const hasLoadedFromCloudRef = useRef<string | null>(null);
+  const cloudApplyingRef = useRef(false);
+  const cloudSyncTimerRef = useRef<number | null>(null);
 
   const notify = useCallback((message: string, type: ToastType = 'info') => {
     setToast({ message, type });
   }, []);
 
   useEffect(() => {
+    return api.subscribeSyncState((next) => {
+      setSyncState(next);
+      setPendingSync(next.pendingSync);
+    });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setCloudUser(u);
+      setAuthReady(true);
+      if (!u) {
+        clearActiveWorkspaceOwnerUid();
+        hasLoadedFromCloudRef.current = null;
+        clearCloudLoadGate();
+        setPendingVerification(null);
+        writePendingVerification(null);
+        setSignupGateActive(false);
+        setSuspendedState(null);
+        setWorkspaceProfile(null);
+        setWorkspaceReady(false);
+        setLoading(true);
+        return;
+      }
+      setWorkspaceReady(false);
+      void Promise.all([
+        checkUserSuspendedStatus(u.uid),
+        getWorkspaceUserProfile(u.uid, u.email),
+      ]).then(([status, profile]) => {
+        if (cancelled) return;
+        setSuspendedState(status.suspended ? status : null);
+        setActiveWorkspaceOwnerUid(profile.workspaceOwnerUid);
+        setWorkspaceProfile(profile);
+        setWorkspaceReady(true);
+      });
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
     return subscribeAppSettings(setAppSettings);
   }, []);
+
+  useEffect(() => {
+    applyThemeToDocument(appSettings.theme);
+  }, [appSettings.theme]);
+
+  useEffect(() => {
+    const syncStaff = () => setStaffList(loadStaffList(getActiveCloudTournamentId()));
+    syncStaff();
+    return subscribeStaffChanges(syncStaff);
+  }, [cloudUser]);
+
+  useEffect(() => {
+    if (
+      !appSettings.judgeAnalyticsEnabled &&
+      (activeView === 'judge-analytics' ||
+        activeView === 'metrics-latency' ||
+        activeView === 'metrics-bias')
+    ) {
+      setActiveView('dashboard');
+    }
+  }, [appSettings.judgeAnalyticsEnabled, activeView]);
+
+  const navGroups = useMemo(() => {
+    const rawGroups = !appSettings.judgeAnalyticsEnabled
+      ? BASE_NAV_GROUPS
+      : [
+          BASE_NAV_GROUPS[0],
+          BASE_NAV_GROUPS[1],
+          METRICS_NAV_GROUP,
+          BASE_NAV_GROUPS[2],
+          BASE_NAV_GROUPS[3],
+        ];
+    return rawGroups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) => canAccessView(workspaceProfile, item.id)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [appSettings.judgeAnalyticsEnabled, workspaceProfile]);
+
+  const navItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
+
+  useEffect(() => {
+    if (!workspaceReady || !workspaceProfile) return;
+    if (!canAccessView(workspaceProfile, activeView)) {
+      const allowed = resolveEffectiveAllowedViews(workspaceProfile);
+      setActiveView(allowed[0] ?? 'dashboard');
+    }
+  }, [workspaceReady, workspaceProfile, activeView]);
 
   useEffect(() => {
     void updateServerJudgeSettings({
@@ -219,18 +443,73 @@ function MainTournamentApp() {
     });
   }, [appSettings.judgeKeypadsEnabled, appSettings.twoSecondSyncRuleEnabled]);
 
+  // Debounced auto-sync to Firestore only when default scoring settings actually change and cloud load gate is open
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+  const lastSyncedPrefsRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!cloudUser || loading || !syncState.hasLoadedFromCloud) return;
+    const wsUid = workspaceProfile?.workspaceOwnerUid ?? resolveWorkspaceUid(cloudUser.uid);
+    const prefKey = `${wsUid}|${appSettings.defaultKataMode}|${appSettings.repechageEnabled}`;
+    if (cloudApplyingRef.current) {
+      lastSyncedPrefsRef.current = prefKey;
+      return;
+    }
+    if (lastSyncedPrefsRef.current === null) {
+      lastSyncedPrefsRef.current = prefKey;
+      return;
+    }
+    if (lastSyncedPrefsRef.current === prefKey) return;
+    lastSyncedPrefsRef.current = prefKey;
+    if (cloudSyncTimerRef.current) {
+      window.clearTimeout(cloudSyncTimerRef.current);
+    }
+    cloudSyncTimerRef.current = window.setTimeout(() => {
+      const activeId = getActiveCloudTournamentId();
+      void saveTournamentToCloud(
+        cloudUser,
+        activeId,
+        activeId === 'default' ? 'Main Tournament' : activeId,
+        latestStateRef.current,
+        {
+          kataScoringType: kataModeToScoringType(appSettings.defaultKataMode),
+          repechageEnabled: appSettings.repechageEnabled,
+        },
+      ).catch((err) => {
+        console.warn('[KAAI Cloud Sync] Failed to sync scoring settings:', err);
+        notify('Could not sync scoring settings to Cloud — kept locally.', 'error');
+      });
+    }, 1800);
+
+    return () => {
+      if (cloudSyncTimerRef.current) {
+        window.clearTimeout(cloudSyncTimerRef.current);
+      }
+    };
+  }, [
+    cloudUser,
+    workspaceProfile?.workspaceOwnerUid,
+    loading,
+    syncState.hasLoadedFromCloud,
+    appSettings.defaultKataMode,
+    appSettings.repechageEnabled,
+    notify,
+  ]);
+
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3500);
+    const t = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const fetchInitialState = useCallback(async () => {
+  const fetchInitialState = useCallback(async (userOverride?: User | null) => {
+    const targetUser = userOverride !== undefined ? userOverride : auth.currentUser;
     setLoading(true);
     setLoadError(null);
+    cloudApplyingRef.current = true;
     try {
       const [res, sec] = await Promise.all([
-        api.initializeState(),
+        api.initializeState(targetUser),
         api.getSecurityStatus().catch(() => ({
           tatamiManagerConfigured: false,
           officialConfigured: false,
@@ -239,36 +518,139 @@ function MainTournamentApp() {
       setState(res.state);
       setPendingSync(res.pendingSync);
       setSecurityStatus(sec);
+      if (targetUser && res.source === 'server') {
+        const wsUid = resolveWorkspaceUid(targetUser.uid);
+        hasLoadedFromCloudRef.current = `${wsUid}__${res.tournamentId}`;
+      }
+      if (res.syncError) {
+        notify(res.syncError, 'error');
+      } else if (res.source === 'server' && targetUser) {
+        notify(`Loaded "${res.tournamentName}" from Cloud.`, 'info');
+      }
     } catch (err) {
       setLoadError(
         err instanceof Error ? err.message : 'Unable to load tournament database.',
       );
     } finally {
       setLoading(false);
+      window.setTimeout(() => {
+        cloudApplyingRef.current = false;
+      }, 250);
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
-    void fetchInitialState();
-  }, [fetchInitialState]);
+    if (!authReady || !cloudUser || !workspaceReady) return;
+    if (workspaceProfile && !workspaceProfile.active) return;
+    void fetchInitialState(cloudUser);
+  }, [authReady, cloudUser?.uid, workspaceReady, workspaceProfile?.active, fetchInitialState]);
 
-  // Automatically push offline phone changes to server SQLite when connectivity returns
+  const handleManualSyncNow = useCallback(async () => {
+    if (!cloudUser) {
+      notify('Sign in first to sync with MySQL Cloud.', 'error');
+      return;
+    }
+    setSyncingNow(true);
+    try {
+      const res = await api.syncPendingToServer();
+      if (res.synced && res.state) {
+        setState(res.state);
+        setPendingSync(false);
+        const wsUid = resolveWorkspaceUid(cloudUser.uid);
+        hasLoadedFromCloudRef.current = `${wsUid}__${getActiveCloudTournamentId()}`;
+        notify('All local changes synced to MySQL Cloud.', 'success');
+      } else {
+        notify(
+          res.syncError || 'Sync failed — local backup preserved safely.',
+          'error',
+        );
+      }
+    } catch (err) {
+      console.warn('[KAAI Cloud Sync] Manual sync error:', err);
+      notify('Sync failed — local backup preserved safely.', 'error');
+    } finally {
+      setSyncingNow(false);
+    }
+  }, [cloudUser, notify]);
+
+  // Automatically push pending local changes to Cloud Firestore when connectivity returns
   useEffect(() => {
     const handleOnline = async () => {
+      if (!cloudUser) return;
       try {
         const res = await api.syncPendingToServer();
         if (res.synced && res.state) {
           setState(res.state);
           setPendingSync(false);
-          notify('Device changes synced with server.', 'success');
+          notify('Device changes synced with MySQL Cloud.', 'success');
+        } else if (res.syncError) {
+          notify(res.syncError, 'error');
         }
-      } catch {
-        // Will retry on next online event or reload
+      } catch (err) {
+        console.warn('[KAAI Cloud Sync] Auto-reconnect sync failed:', err);
       }
     };
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
-  }, [notify]);
+  }, [cloudUser, notify]);
+
+  // Multi-device live sync: periodically pull newer Organizer workspace changes from MySQL Cloud
+  useEffect(() => {
+    if (!authReady || !cloudUser || !workspaceReady || loading) return;
+    if (workspaceProfile && !workspaceProfile.active) return;
+    if (pendingSync || syncingNow || syncState.status !== 'saved') return;
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const pullOnce = async () => {
+      if (cancelled || inFlight || cloudApplyingRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const newerState = await api.pullLatestFromCloudIfNewer(
+          latestStateRef.current.lastUpdated ?? 0,
+        );
+        if (!cancelled && newerState) {
+          cloudApplyingRef.current = true;
+          setState(newerState);
+          window.setTimeout(() => {
+            cloudApplyingRef.current = false;
+          }, 250);
+        }
+      } catch {
+        // Silent background poll retry on next tick
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pullOnce();
+    }, 4000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void pullOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [
+    authReady,
+    cloudUser,
+    workspaceReady,
+    workspaceProfile,
+    loading,
+    pendingSync,
+    syncingNow,
+    syncState.status,
+  ]);
 
   function findBoutInState(targetState: TournamentState, boutId: string) {
     for (const br of targetState.brackets) {
@@ -281,11 +663,14 @@ function MainTournamentApp() {
   }
 
   function applyStateResult(
-    res: { state: TournamentState; savedOffline?: boolean },
+    res: { state: TournamentState; savedOffline?: boolean; syncError?: string },
     updatedBoutId?: string,
   ) {
     setState(res.state);
     setPendingSync(Boolean(res.savedOffline));
+    if (res.syncError) {
+      notify(res.syncError, 'error');
+    }
 
     const currentArena = readStoredLiveArena();
     const syncBoutId = updatedBoutId ?? currentArena?.bout?.id;
@@ -493,6 +878,8 @@ function MainTournamentApp() {
       minAge: number;
       maxAge: number;
       maxWeight: number;
+      isTeam?: boolean;
+      teamSize?: number;
     },
     editingId?: string,
   ) {
@@ -517,6 +904,13 @@ function MainTournamentApp() {
     const res = await api.loadWkfDivisions(false);
     applyStateResult(res);
     notify('WKF standard divisions loaded.', 'success');
+  }
+
+  async function handleLoadTeamWkfDefaults() {
+    if (!ensureMandatoryCutoffDate()) return;
+    const res = await api.loadTeamWkfDivisions();
+    applyStateResult(res);
+    notify('WKF Team Kata & Team Kumite divisions loaded.', 'success');
   }
 
   async function handleClearAllDivisions() {
@@ -612,6 +1006,7 @@ function MainTournamentApp() {
       status?: BoutStatus;
       timeline?: BoutTimelineEntry[];
       officialSignOff?: BoutSignOff | null;
+      teamSeries?: TeamKumiteSeries | null;
     },
   ) {
     const res = await api.updateBoutState(boutId, patch);
@@ -832,6 +1227,106 @@ function MainTournamentApp() {
     notify(tatami ? `Assigned division to ${tatami}.` : 'Removed Tatami mat assignment.', 'info');
   }
 
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#0C0D10] text-[#F5F2EB] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <KaaiEmblem className="w-12 h-12 rounded-[12px] animate-pulse" />
+          <p className="text-xs text-[#9CA3AF]">Connecting to MySQL…</p>
+        </div>
+      </div>
+    );
+  }
+
+  const awaitingVerification =
+    signupGateActive ||
+    Boolean(cloudUser && pendingVerification && pendingVerification.uid === cloudUser.uid);
+
+  if (!cloudUser || awaitingVerification) {
+    return (
+      <AuthGateScreen
+        existingUser={cloudUser}
+        initialPendingVerification={pendingVerification}
+        onVerificationStateChange={setPendingVerification}
+        onSignupGateChange={setSignupGateActive}
+        onAuthenticated={(u, displayLabel) => {
+          writePendingVerification(null);
+          setPendingVerification(null);
+          setSignupGateActive(false);
+          setCloudUser(u);
+          setAuthReady(true);
+          notify(`Signed in as ${displayLabel}.`, 'success');
+        }}
+      />
+    );
+  }
+
+  if (suspendedState?.suspended) {
+    return (
+      <div className="min-h-screen bg-[#0C0D10] text-[#F5F2EB] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-[18px] bg-[#14161B] border border-[#C83E35]/40 p-6 sm:p-7 text-center space-y-4 shadow-2xl">
+          <KaaiEmblem className="w-12 h-12 rounded-[12px] mx-auto" />
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold font-display text-[#F5F2EB]">
+              Account Suspended
+            </h1>
+            <p className="text-xs text-[#9CA3AF] leading-relaxed">
+              This account has been suspended by a KAAI owner and cannot access the workspace.
+            </p>
+            {suspendedState.operatorNote && (
+              <p className="text-xs text-[#F26B61] bg-[#C83E35]/10 border border-[#C83E35]/30 rounded-[10px] px-3 py-2 mt-2">
+                {suspendedState.operatorNote}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="w-full py-2.5 px-4 rounded-[10px] text-xs font-bold bg-[#D4AF37] hover:bg-[#E0BD4D] text-[#0C0D10] transition-colors"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!workspaceReady) {
+    return (
+      <div className="min-h-screen bg-[#0C0D10] text-[#F5F2EB] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <KaaiEmblem className="w-12 h-12 rounded-[12px] animate-pulse" />
+          <p className="text-xs text-[#9CA3AF]">Loading workspace permissions…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (workspaceProfile && !workspaceProfile.active) {
+    return (
+      <div className="min-h-screen bg-[#0C0D10] text-[#F5F2EB] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-[18px] bg-[#14161B] border border-[#D4AF37]/35 p-6 sm:p-7 text-center space-y-4 shadow-2xl">
+          <KaaiEmblem className="w-12 h-12 rounded-[12px] mx-auto" />
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold font-display text-[#F5F2EB]">
+              Access Disabled
+            </h1>
+            <p className="text-xs text-[#9CA3AF] leading-relaxed">
+              Your team login ({workspaceProfile.email || cloudUser.email}) has been disabled by your Organizer or Manager. Contact them to restore access.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="w-full py-2.5 px-4 rounded-[10px] text-xs font-bold bg-[#D4AF37] hover:bg-[#E0BD4D] text-[#0C0D10] transition-colors"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (previewAthleteId) {
     return (
       <AthleteProfilePage
@@ -842,11 +1337,11 @@ function MainTournamentApp() {
     );
   }
 
-  const activeNavMeta = NAV_ITEMS.find((item) => item.id === activeView) ?? NAV_ITEMS[0];
+  const activeNavMeta = navItems.find((item) => item.id === activeView) ?? navItems[0];
   const checkedInCount = state.athletes.filter((a) => Boolean(a.checkedIn)).length;
 
   return (
-    <div className="min-h-screen bg-[#090d16] text-slate-100 flex">
+    <div className="min-h-screen bg-[#F7F4ED] dark:bg-[#000000] text-[#27251F] dark:text-[#F5F2EB] flex">
       {toast && (
         <Toast
           message={toast.message}
@@ -860,35 +1355,32 @@ function MainTournamentApp() {
       {/* LEFT WORKSPACE SIDEBAR */}
       <aside
         aria-label="Primary Workspace Navigation"
-        className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-charcoal-sidebar border-r border-graphite sticky top-0 h-screen no-print"
+        className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#F1EDE4] dark:bg-[#0A0A0A] border-r border-[#E8E2D8] dark:border-[#22201D] sticky top-0 h-screen no-print"
       >
-        <div className="px-5 py-5 border-b border-graphite bg-[#111318]/50">
+        <div className="px-4 pt-4 pb-3.5 border-b border-[#E8E2D8] dark:border-[#22201D]">
           <button
             type="button"
             onClick={() => setActiveView('dashboard')}
-            className="flex items-center gap-3 text-left w-full group"
+            className="block w-full text-left group focus:outline-none"
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#C6F36A] to-[#9B87F5] border border-white/20 flex items-center justify-center font-display font-extrabold text-sm text-[#0B0D12] shrink-0 shadow-md">
-              K
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold tracking-tight text-primary-white font-display leading-tight flex items-center gap-1.5">
-                KAAI
-                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#C6F36A]/20 text-[#C6F36A] border border-[#C6F36A]/40">
-                  PRO
-                </span>
-              </div>
-              <div className="text-[11px] text-secondary-silver truncate font-medium">
-                Tournament Command
-              </div>
+            <KaaiBrandLockup className="group-hover:border-[#B9954D]" />
+            <div className="mt-2 px-1 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate font-medium">
+                {workspaceProfile
+                  ? `${formatWorkspaceRoleLabel(workspaceProfile.workspaceRole)}${workspaceProfile.assignedTatami ? ` · ${workspaceProfile.assignedTatami}` : ''}`
+                  : 'Tournament Command'}
+              </span>
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-[6px] bg-[#EDE5D2] dark:bg-[#241E12] text-[#A7833D] dark:text-[#DFBE76] border border-[#D8D0C2] dark:border-[#3A3222] shrink-0">
+                PRO
+              </span>
             </div>
           </button>
         </div>
 
         <nav aria-label="Sidebar Sections" className="flex-1 overflow-y-auto px-3 py-5 space-y-6 scrollbar-thin">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.title} className="space-y-1.5">
-              <div className="px-3 pb-1 text-[10px] font-extrabold uppercase tracking-widest text-secondary-silver/80">
+          {navGroups.map((group) => (
+            <div key={group.title} className="space-y-1">
+              <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[#A09A90] dark:text-[#787268]">
                 {group.title}
               </div>
               {group.items.map((item) => {
@@ -899,15 +1391,15 @@ function MainTournamentApp() {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveView(item.id)}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] font-semibold transition-all duration-200 text-left ${
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-[10px] text-[13px] transition-all duration-150 text-left ${
                       active
-                        ? 'sidebar-active-indicator text-primary-white font-bold shadow-sm'
-                        : 'text-secondary-silver hover:text-primary-white hover:bg-elevated-surface/50 border border-transparent'
+                        ? 'bg-[#EDE5D2] dark:bg-[#1C1F26] text-[#27251F] dark:text-[#D4AF37] font-semibold border border-[#D8D0C2] dark:border-[#D4AF37]/40 shadow-2xs'
+                        : 'text-[#716D65] dark:text-[#9CA3AF] font-medium hover:text-[#27251F] dark:hover:text-[#F3F4F6] hover:bg-[#FFFDF9]/80 dark:hover:bg-[#14161B] border border-transparent'
                     }`}
                   >
                     <Icon
                       className={`w-4 h-4 shrink-0 transition-colors ${
-                        active ? 'text-electric-lime' : 'text-secondary-silver'
+                        active ? 'text-[#B9954D] dark:text-[#D4AF37]' : 'text-[#A09A90] dark:text-[#6B7280]'
                       }`}
                       aria-hidden="true"
                     />
@@ -919,58 +1411,121 @@ function MainTournamentApp() {
           ))}
         </nav>
 
-        <div className="px-5 py-4 border-t border-graphite text-[11px] text-secondary-silver font-mono-tabular flex items-center justify-between bg-graphite-main/40">
-          <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#C6F36A] animate-pulse"></span>
-            {state.athletes.length} athletes
-          </span>
-          <span className="font-semibold text-titanium">{state.brackets.length} brackets</span>
+        <div className="px-4 py-3.5 border-t border-[#E8E2D8] dark:border-[#262A33] bg-[#F7F4ED]/60 dark:bg-[#0C0D10] space-y-2.5">
+          <div className="text-[11px] text-[#716D65] dark:text-[#9CA3AF] font-mono-tabular flex items-center justify-between">
+            <span>{state.athletes.length} athletes</span>
+            <span className="font-semibold text-[#27251F] dark:text-[#F3F4F6]">{state.brackets.length} brackets</span>
+          </div>
+          {cloudUser && (
+            <div className="pt-2 border-t border-[#E8E2D8] dark:border-[#22201D] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-[#27251F] dark:text-[#F5F2EB] truncate">
+                  {workspaceProfile?.displayName || cloudUser.email}
+                </div>
+                <div className="text-[10px] text-[#716D65] dark:text-[#9CA3AF] truncate">
+                  {cloudUser.email}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void signOut(auth)}
+                title="Sign out"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-[11px] font-semibold border border-[#D8D0C2] dark:border-[#262A33] text-[#716D65] dark:text-[#9CA3AF] hover:text-[#C83E35] dark:hover:text-[#F26B61] hover:border-[#C83E35]/40 transition-colors shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                Sign Out
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
       {/* MAIN WORKSPACE COLUMN */}
-      <div className="flex-1 min-w-0 flex flex-col bg-graphite-main">
+      <div className="flex-1 min-w-0 flex flex-col bg-[#F7F4ED] dark:bg-[#000000]">
         {/* TOP BAR: 3 ZONES SEPARATED BY GAP */}
-        <header className="sticky top-0 z-40 bg-graphite-main/95 backdrop-blur-md border-b border-graphite px-4 md:px-8 py-3.5 flex items-center justify-between gap-6 no-print">
+        <header className="sticky top-0 z-40 bg-[#FFFDF9]/95 dark:bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#E8E2D8] dark:border-[#22201D] px-4 md:px-8 py-3.5 flex items-center justify-between gap-6 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
-              className="lg:hidden flex items-center gap-2 text-sm font-extrabold tracking-tight text-primary-white whitespace-nowrap shrink-0 font-display"
+              className="lg:hidden flex items-center gap-2 text-sm font-bold tracking-tight text-[#27251F] dark:text-[#F5F2EB] whitespace-nowrap shrink-0 font-display"
             >
-              <span className="w-7 h-7 rounded-xl bg-gradient-to-br from-[#C6F36A] to-[#9B87F5] inline-flex items-center justify-center text-xs text-[#0B0D12] font-bold shadow-md">
-                K
-              </span>
+              <KaaiEmblem className="w-8 h-8 rounded-[8px]" />
               KAAI Pro
             </button>
-            <div className="hidden lg:flex items-center gap-2 text-xs text-secondary-silver min-w-0">
-              <span className="font-medium text-titanium">KAAI PRO</span>
-              <span className="text-graphite">/</span>
-              <span className="font-bold text-primary-white truncate bg-elevated-surface px-2.5 py-1 rounded-md border border-graphite">
+            <div className="hidden lg:flex items-center gap-2 text-xs text-[#716D65] dark:text-[#A8A298] min-w-0">
+              <span className="font-medium text-[#716D65] dark:text-[#A8A298]">KAAI</span>
+              <span className="text-[#D8D0C2] dark:text-[#3A372F]">/</span>
+              <span className="font-semibold text-[#27251F] dark:text-[#F5F2EB] truncate bg-[#F5F0E5] dark:bg-[#1C1810] px-2.5 py-1 rounded-[8px] border border-[#E8E2D8] dark:border-[#22201D]">
                 {activeNavMeta.label}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            {appSettings.qrCheckInEnabled && (
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            {appSettings.qrCheckInEnabled && canAccessView(workspaceProfile, 'athletes') && (
               <button
                 type="button"
                 onClick={() => setCheckInDeskOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#C6F36A] bg-[#C6F36A]/10 hover:bg-[#C6F36A]/20 border border-[#C6F36A]/30 rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#F5F0E5] dark:bg-[#1C1F26] hover:bg-[#EDE5D2] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <QrCode className="w-3.5 h-3.5 text-[#C6F36A]" aria-hidden="true" />
+                <QrCode className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
                 <span>Check-In Desk</span>
                 {state.athletes.length > 0 && (
-                  <span className="font-mono-tabular text-[11px] text-[#C6F36A] bg-[#C6F36A]/20 px-1.5 py-0.5 rounded font-bold">
+                  <span className="font-mono-tabular text-[11px] text-[#27251F] dark:text-[#E5E7EB] bg-white/80 dark:bg-[#14161B] px-1.5 py-0.5 rounded-[6px] border border-[#D8D0C2] dark:border-[#262A33] font-bold">
                     {checkedInCount}/{state.athletes.length}
                   </span>
                 )}
               </button>
             )}
 
+            {cloudUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (syncState.status === 'offline_backup' || syncState.status === 'error' || syncState.pendingSync) {
+                    void handleManualSyncNow();
+                  }
+                }}
+                disabled={syncingNow || syncState.status === 'saving'}
+                title={syncState.errorDetail || syncState.message}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold rounded-[8px] border transition-colors whitespace-nowrap shrink-0 ${
+                  syncState.status === 'saved'
+                    ? 'bg-[#16A34A]/10 text-[#15803D] dark:text-[#4ADE80] border-[#16A34A]/25 cursor-default'
+                    : syncState.status === 'saving' || syncState.status === 'loading'
+                      ? 'bg-[#B9954D]/10 text-[#8A692B] dark:text-[#E5C168] border-[#B9954D]/30 cursor-wait'
+                      : 'bg-[#C83E35]/10 text-[#B42318] dark:text-[#F87171] border-[#C83E35]/30 hover:bg-[#C83E35]/15 cursor-pointer'
+                }`}
+              >
+                {syncState.status === 'saved' ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden xl:inline">Saved to MySQL Cloud</span>
+                    <span className="xl:hidden">Synced</span>
+                  </>
+                ) : syncState.status === 'saving' || syncState.status === 'loading' || syncingNow ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden xl:inline">Local Backup Only (Sync Pending)</span>
+                    <span className="xl:hidden">Local Backup</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {(canAccessView(workspaceProfile, 'scoreboard') ||
+              canAccessView(workspaceProfile, 'tatami') ||
+              canAccessView(workspaceProfile, 'grand-championship')) && (
             <a
-              href={getArenaSpectatorHref()}
+              href={getArenaSpectatorHref({
+                ownerUid: workspaceProfile?.workspaceOwnerUid ?? cloudUser?.uid,
+                tournamentId: getActiveCloudTournamentId(),
+              })}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => {
@@ -978,90 +1533,126 @@ function MainTournamentApp() {
                 openArenaSpectatorWindow();
               }}
               title="Open Connected Spectator TV Window"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-primary-white btn-secondary-graphite rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#F5F0E5] dark:bg-[#1C1F26] hover:bg-[#EDE5D2] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
             >
-              <Monitor className="w-3.5 h-3.5 text-titanium" aria-hidden="true" />
+              <Monitor className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
               Arena TV
             </a>
+            )}
 
-            {appSettings.athleteQrEnabled && (
+            {appSettings.athleteQrEnabled &&
+              (canAccessView(workspaceProfile, 'athletes') || canAccessView(workspaceProfile, 'tatami')) && (
               <button
                 type="button"
                 onClick={() => setCompanionQrOpen(true)}
                 title="Open Athlete Phone Companion QR code"
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-primary-white btn-secondary-graphite rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#F5F0E5] dark:bg-[#1C1F26] hover:bg-[#EDE5D2] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <Smartphone className="w-3.5 h-3.5 text-titanium" aria-hidden="true" />
+                <Smartphone className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
                 Athlete QR
               </button>
             )}
 
-            {appSettings.coachQrEnabled && (
+            {appSettings.coachQrEnabled &&
+              (canAccessView(workspaceProfile, 'scoreboard') || canAccessView(workspaceProfile, 'tatami')) && (
               <button
                 type="button"
-                onClick={() => setCoachQrTarget({ open: true })}
+                onClick={() => setCoachQrTarget({ open: true, defaultTatami: workspaceProfile?.assignedTatami ?? null })}
                 title="Connect Coach Phone via QR for Video Review & Medical Alerts"
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-primary-white btn-secondary-graphite rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#F5F0E5] dark:bg-[#1C1F26] hover:bg-[#EDE5D2] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <QrCode className="w-3.5 h-3.5 text-titanium" aria-hidden="true" />
+                <QrCode className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
                 Coach QR
               </button>
             )}
 
-            {appSettings.judgeKeypadsEnabled && (
+            {appSettings.judgeKeypadsEnabled &&
+              (canAccessView(workspaceProfile, 'scoreboard') || canAccessView(workspaceProfile, 'tatami')) && (
               <button
                 type="button"
-                onClick={() => setJudgeQrTarget({ open: true })}
+                onClick={() => setJudgeQrTarget({ open: true, defaultTatami: workspaceProfile?.assignedTatami ?? null })}
                 title="Connect 5 Corner Judge Tablets via QR"
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#9B87F5] bg-[#9B87F5]/10 hover:bg-[#9B87F5]/20 border border-[#9B87F5]/30 rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#27251F] dark:text-[#E5E7EB] bg-[#F5F0E5] dark:bg-[#1C1F26] hover:bg-[#EDE5D2] dark:hover:bg-[#242933] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] transition-colors whitespace-nowrap shrink-0"
               >
-                <Tablet className="w-3.5 h-3.5 text-[#9B87F5]" aria-hidden="true" />
+                <Tablet className="w-3.5 h-3.5 text-[#716D65] dark:text-[#9CA3AF]" aria-hidden="true" />
                 Judge QR
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setServerHubOpen(true)}
-              title="Host on Public Internet / LAN or Join a Remote Server"
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl transition-all shadow-sm whitespace-nowrap shrink-0 border ${
-                joinedRemoteUrl
-                  ? 'text-blue-200 bg-blue-600/20 hover:bg-blue-600/30 border-blue-500/50'
-                  : 'text-emerald-200 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30'
-              }`}
-            >
-              <Server className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-              <span className="hidden sm:inline">
-                {joinedRemoteUrl ? 'Connected Server' : 'Server Hub'}
-              </span>
-            </button>
+            {canAccessView(workspaceProfile, 'brackets') && (
+              <button
+                type="button"
+                onClick={() => void handleGenerateBrackets()}
+                className="px-4 py-2 text-xs font-semibold text-white dark:text-[#0C0D10] bg-[#B9954D] dark:bg-[#D4AF37] hover:bg-[#A7833D] dark:hover:bg-[#E0BD4D] rounded-[10px] transition-colors shadow-2xs whitespace-nowrap shrink-0"
+              >
+                Generate Brackets
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => void handleGenerateBrackets()}
-              className="px-4 py-2 text-xs btn-primary-lime rounded-xl transition-all shadow-md whitespace-nowrap shrink-0"
-            >
-              Generate Brackets
-            </button>
+            {cloudUser && (
+              <button
+                type="button"
+                onClick={() => void signOut(auth)}
+                title="Sign Out"
+                className="lg:hidden inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-[#716D65] dark:text-[#9CA3AF] bg-[#F5F0E5] dark:bg-[#1C1F26] border border-[#D8D0C2] dark:border-[#262A33] rounded-[10px] shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
         </header>
+
+        {/* NON-BLOCKING OFFLINE / LOCAL BACKUP STATUS BANNER WITH MANUAL SYNC NOW */}
+        {cloudUser && !loading && (syncState.status === 'offline_backup' || syncState.status === 'error') && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-[#FFF4E5] dark:bg-[#241A0C] border-b border-[#D97706]/30 px-4 md:px-8 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[#7C2D12] dark:text-[#FCD34D] no-print"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-[#D97706] dark:text-[#FBBF24] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="font-semibold">
+                  Offline / Local Backup Active — Will Sync When Online
+                </span>
+                {syncState.errorDetail && (
+                  <span className="hidden sm:inline text-[#9A3412]/90 dark:text-[#FDE68A]/85 ml-2">
+                    ({syncState.errorDetail})
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleManualSyncNow()}
+              disabled={syncingNow}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[8px] bg-[#D97706] hover:bg-[#B45309] disabled:opacity-60 text-white font-semibold text-[11px] transition-colors shrink-0"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              {syncingNow ? 'Syncing...' : 'Sync Now'}
+            </button>
+          </div>
+        )}
 
         {/* MOBILE / TABLET NAVIGATION */}
         <nav
           aria-label="Mobile Navigation"
-          className="lg:hidden bg-[#0C121E] border-b border-slate-800/80 px-4 py-2 flex items-center gap-4 overflow-x-auto no-print"
+          className="lg:hidden bg-[#FFFDF9] dark:bg-[#111111] border-b border-[#E8E2D8] dark:border-[#22201D] px-4 py-2 flex items-center gap-4 overflow-x-auto no-print"
         >
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const active = activeView === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveView(item.id)}
-                className={`text-xs font-semibold py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                className={`text-xs font-semibold py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'text-white border-blue-500'
-                    : 'text-slate-400 border-transparent hover:text-slate-200'
+                    ? 'text-[#27251F] dark:text-[#F5F2EB] border-[#B9954D]'
+                    : 'text-[#716D65] dark:text-[#A8A298] border-transparent hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                 }`}
               >
                 {item.label}
@@ -1074,28 +1665,28 @@ function MainTournamentApp() {
         <main className="flex-1 w-full max-w-screen-2xl mx-auto px-4 md:px-8 py-7">
           {loading ? (
             <div className="space-y-8 animate-pulse">
-              <div className="h-10 w-64 bg-slate-800/80 rounded-lg" />
+              <div className="h-10 w-64 bg-[#EDE5D2] dark:bg-[#241E12] rounded-[10px]" />
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 {Array.from({ length: 4 }).map((_, i) => (
                   <div
                     key={i}
-                    className="h-28 rounded-xl bg-[#0F1624] border border-slate-800"
+                    className="h-28 rounded-[16px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D]"
                   />
                 ))}
               </div>
               <div className="grid md:grid-cols-2 gap-6">
-                <div className="h-64 rounded-xl bg-[#0F1624] border border-slate-800" />
-                <div className="h-64 rounded-xl bg-[#0F1624] border border-slate-800" />
+                <div className="h-64 rounded-[16px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D]" />
+                <div className="h-64 rounded-[16px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D]" />
               </div>
             </div>
           ) : loadError ? (
-            <div className="rounded-xl bg-[#0F1624] border border-red-900/70 p-8 text-center max-w-lg mx-auto">
-              <h2 className="text-base font-bold text-red-300">Database Connection Error</h2>
-              <p className="text-sm text-slate-400 mt-2">{loadError}</p>
+            <div className="rounded-[16px] bg-[#FFFDF9] dark:bg-[#111111] border border-[#C83E35]/30 p-8 text-center max-w-lg mx-auto shadow-xs">
+              <h2 className="text-base font-bold text-[#C83E35] dark:text-[#F26B61]">Database Connection Error</h2>
+              <p className="text-sm text-[#716D65] dark:text-[#A8A298] mt-2">{loadError}</p>
               <button
                 type="button"
                 onClick={() => void fetchInitialState()}
-                className="mt-4 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+                className="mt-4 px-4 py-2 text-xs font-semibold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors"
               >
                 Retry Connection
               </button>
@@ -1123,10 +1714,12 @@ function MainTournamentApp() {
                   kataDivisions={state.kataDivisions}
                   kumiteDivisions={state.kumiteDivisions}
                   ageCutoffDate={state.ageCutoffDate}
+                  teamEventsEnabled={appSettings.teamEventsEnabled}
                   onSetAgeCutoffDate={handleSetAgeCutoffDate}
                   onSaveDivision={handleSaveDivision}
                   onDeleteDivision={handleDeleteDivision}
                   onLoadWkfDefaults={handleLoadWkfDefaults}
+                  onLoadTeamWkfDefaults={handleLoadTeamWkfDefaults}
                   onClearAllDivisions={handleClearAllDivisions}
                 />
               )}
@@ -1138,6 +1731,7 @@ function MainTournamentApp() {
                   qrCheckInEnabled={appSettings.qrCheckInEnabled}
                   qrPassesEnabled={appSettings.qrPassesEnabled}
                   defaultQrMode={appSettings.defaultQrMode}
+                  teamEventsEnabled={appSettings.teamEventsEnabled}
                   onAddAthlete={handleAddAthlete}
                   onUpdateAthlete={handleUpdateAthlete}
                   onBulkAddAthletes={handleBulkAddAthletes}
@@ -1152,11 +1746,42 @@ function MainTournamentApp() {
                 />
               )}
 
+              {activeView === 'staff' && (
+                <StaffView
+                  staff={staffList}
+                  onAddStaff={(input: BulkStaffInput) => {
+                    const { list } = createStaffMember(input, getActiveCloudTournamentId());
+                    setStaffList(list);
+                  }}
+                  onUpdateStaff={(id, patch) => {
+                    const list = updateStaffMember(id, patch, getActiveCloudTournamentId());
+                    setStaffList(list);
+                  }}
+                  onBulkAddStaff={(inputs) => {
+                    const { added, list } = bulkAddStaffMembers(inputs, getActiveCloudTournamentId());
+                    setStaffList(list);
+                    return added.length;
+                  }}
+                  onDeleteStaff={(id) => {
+                    const list = deleteStaffMember(id, getActiveCloudTournamentId());
+                    setStaffList(list);
+                  }}
+                  onClearAllStaff={() => {
+                    const list = clearAllStaff(getActiveCloudTournamentId());
+                    setStaffList(list);
+                  }}
+                  onOpenIdStudio={() => setActiveView('id-studio')}
+                  onOpenCertificateStudio={() => setActiveView('certificate-studio')}
+                  onNotify={notify}
+                />
+              )}
+
             {activeView === 'brackets' && (
               <BracketsView
                 brackets={state.brackets}
                 athletes={state.athletes}
                 filter={bracketFilter}
+                teamEventsEnabled={appSettings.teamEventsEnabled}
                 securityStatus={securityStatus}
                 onFilterChange={setBracketFilter}
                 onGenerateBrackets={handleGenerateBrackets}
@@ -1182,11 +1807,20 @@ function MainTournamentApp() {
                 brackets={state.brackets}
                 athletes={state.athletes}
                 ageCutoffDate={state.ageCutoffDate}
+                assignedTatami={workspaceProfile?.assignedTatami ?? null}
+                canManageMatLayout={
+                  !workspaceProfile ||
+                  workspaceProfile.workspaceRole === 'organizer' ||
+                  workspaceProfile.workspaceRole === 'manager'
+                }
                 onSetAgeCutoffDate={handleSetAgeCutoffDate}
                 onSetBracketTatami={handleSetBracketTatami}
                 onOpenBout={handleOpenBout}
                 onOpenKataPool={(bracketId, athleteId) =>
                   setTatamiKataTarget({ bracketId, athleteId })
+                }
+                onOpenObsOverlay={(tatami) =>
+                  setOverlayModalTarget({ open: true, defaultTatami: tatami ?? null })
                 }
                 onNotify={notify}
               />
@@ -1196,6 +1830,7 @@ function MainTournamentApp() {
               <ScoreboardView
                 brackets={state.brackets}
                 activeBoutId={activeBoutId}
+                assignedTatami={workspaceProfile?.assignedTatami ?? null}
                 suppressGlobalKeys={Boolean(winnerAnnouncement)}
                 onSelectBout={(boutId) => {
                   const found = findBoutWithBracket(boutId);
@@ -1224,13 +1859,51 @@ function MainTournamentApp() {
                 onOpenJudgeQr={(defaultTatami) =>
                   setJudgeQrTarget({ open: true, defaultTatami })
                 }
+                onOpenBroadcastOverlay={(defaultTatami) =>
+                  setOverlayModalTarget({ open: true, defaultTatami })
+                }
                 onNotify={notify}
               />
             )}
 
+              {(activeView === 'judge-analytics' ||
+                activeView === 'metrics-latency' ||
+                activeView === 'metrics-bias') &&
+                appSettings.judgeAnalyticsEnabled && (
+                  <JudgeAnalyticsView
+                    initialTab={
+                      activeView === 'metrics-latency'
+                        ? 'latency'
+                        : activeView === 'metrics-bias'
+                          ? 'bias'
+                          : 'overview'
+                    }
+                    onOpenScoreboard={() => setActiveView('scoreboard')}
+                    onOpenBroadcastOverlay={(defaultTatami) =>
+                      setOverlayModalTarget({ open: true, defaultTatami })
+                    }
+                    onNotify={notify}
+                  />
+                )}
+
+              {activeView === 'grand-championship' && (
+                <GrandChampionshipView
+                  state={stateWithStaff}
+                  tournamentId={getActiveCloudTournamentId()}
+                  onOpenBout={handleOpenBout}
+                  onProjectBout={handleProjectBout}
+                  onOpenSocialCard={(preset) => {
+                    setSocialPreset(preset);
+                    setActiveView('social-studio');
+                  }}
+                  onOpenCertificateStudio={() => setActiveView('certificate-studio')}
+                  onNotify={notify}
+                />
+              )}
+
               {activeView === 'highlights' && (
                 <HighlightsView
-                  state={state}
+                  state={stateWithStaff}
                   onOpenAthleteProfile={(id) => setPreviewAthleteId(id)}
                   onNotify={notify}
                 />
@@ -1238,14 +1911,32 @@ function MainTournamentApp() {
 
               {activeView === 'id-studio' && (
                 <IdStudioView
-                  state={state}
+                  state={stateWithStaff}
+                  onOpenStaffImport={() => setActiveView('staff')}
                   onNotify={notify}
                 />
               )}
 
               {activeView === 'certificate-studio' && (
                 <CertificateStudioView
-                  state={state}
+                  state={stateWithStaff}
+                  onOpenStaffImport={() => setActiveView('staff')}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeView === 'social-studio' && (
+                <SocialStudioView
+                  state={stateWithStaff}
+                  tournamentId={getActiveCloudTournamentId()}
+                  initialPreset={socialPreset}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeView === 'team-access' && (
+                <TeamAccessView
+                  currentProfile={workspaceProfile}
                   onNotify={notify}
                 />
               )}
@@ -1256,10 +1947,11 @@ function MainTournamentApp() {
                   pendingSync={pendingSync}
                   securityStatus={securityStatus}
                   onNavigate={setActiveView}
-                  onOpenServerHub={() => setServerHubOpen(true)}
                   onOpenSecuritySettings={() => setSecurityModalOpen(true)}
                   onOpenFactoryReset={() => setFactoryResetModalOpen(true)}
                   onRestoreBackup={handleRestoreBackup}
+                  onSetBracketKataMode={handleSetBracketKataMode}
+                  onRegenerateBrackets={handleGenerateBrackets}
                   onNotify={notify}
                 />
               )}
@@ -1395,14 +2087,11 @@ function MainTournamentApp() {
         onNotify={notify}
       />
 
-      {/* MINECRAFT-STYLE MULTIPLAYER SERVER HUB */}
-      <ServerHubModal
-        open={serverHubOpen}
-        onClose={() => setServerHubOpen(false)}
-        onServerChanged={async () => {
-          setJoinedRemoteUrl(getJoinedRemoteServerUrl());
-          await fetchInitialState();
-        }}
+      {/* OBS / YOUTUBE LIVE BROADCAST OVERLAY MODAL */}
+      <BroadcastOverlayModal
+        open={overlayModalTarget.open}
+        defaultTatami={overlayModalTarget.defaultTatami}
+        onClose={() => setOverlayModalTarget({ open: false })}
         onNotify={notify}
       />
 

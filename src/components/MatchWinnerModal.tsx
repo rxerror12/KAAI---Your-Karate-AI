@@ -51,35 +51,35 @@ export function MatchWinnerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#27251F]/45 dark:bg-black/80 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="match-winner-modal-title"
-        className={`w-full max-w-lg rounded-2xl border-2 bg-[#0E1525] p-6 shadow-2xl transition-all ${
+        className={`w-full max-w-lg rounded-[20px] border-2 bg-[#FFFFFF] dark:bg-[#161616] p-6 shadow-[0_24px_64px_rgba(39,37,31,0.18)] transition-all ${
           isAka
-            ? 'border-red-500/80'
+            ? 'border-[#C83E35]'
             : isAo
-              ? 'border-blue-500/80'
-              : 'border-amber-400/85'
+              ? 'border-[#2861CE]'
+              : 'border-[#B9954D]'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 flex-wrap">
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wider ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-[11px] font-extrabold uppercase tracking-wider ${
                 winner.isChampionshipFinal
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-300'
+                  ? 'bg-[#B9954D] text-white'
+                  : 'bg-[#32835C]/12 border border-[#32835C]/30 text-[#32835C] dark:text-[#4BC489]'
               }`}
             >
               <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
               {winner.isChampionshipFinal ? 'Division Champion' : 'Match Complete'}
             </span>
-            <span className="text-xs font-mono-tabular text-slate-400">
+            <span className="text-xs font-mono-tabular text-[#716D65] dark:text-[#A8A298]">
               {winner.discipline === 'kumite' ? 'Kumite' : 'Kata'}
               {winner.boutNumber ? ` · Bout #${winner.boutNumber}` : ''}
               {winner.roundLabel ? ` · ${winner.roundLabel}` : ''}
@@ -90,38 +90,38 @@ export function MatchWinnerModal({
             type="button"
             onClick={onClose}
             aria-label="Close winner popup"
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg bg-slate-900 border border-slate-700 transition-colors"
+            className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] rounded-[8px] bg-[#F7F4ED] dark:bg-[#000000] border border-[#E8E2D8] dark:border-[#22201D] transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="text-xs font-semibold text-slate-300 mt-2 truncate">
+        <div className="text-xs font-semibold text-[#716D65] dark:text-[#A8A298] mt-2 truncate">
           {winner.divisionName}
         </div>
 
         <div
-          className={`mt-4 rounded-2xl border p-5 text-center ${
+          className={`mt-4 rounded-[16px] border p-5 text-center ${
             isAka
-              ? 'bg-gradient-to-b from-red-900/70 to-red-950/90 border-red-500/70'
+              ? 'bg-[#C83E35]/6 border-[#C83E35]/30'
               : isAo
-                ? 'bg-gradient-to-b from-blue-900/70 to-blue-950/90 border-blue-500/70'
-                : 'bg-gradient-to-b from-amber-900/45 to-slate-950/90 border-amber-400/70'
+                ? 'bg-[#2861CE]/6 border-[#2861CE]/30'
+                : 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/45'
           }`}
         >
-          <div className="flex items-center justify-center gap-2 mb-2">
+          <div className="flex items-center justify-center gap-2 mb-2.5">
             {isAka && (
-              <span className="px-2.5 py-0.5 rounded bg-red-600 text-white text-[11px] font-extrabold uppercase tracking-wider font-mono-tabular">
+              <span className="px-2.5 py-0.5 rounded-[8px] bg-[#C83E35] text-white text-[11px] font-extrabold uppercase tracking-wider font-mono-tabular">
                 AKA · Red Winner
               </span>
             )}
             {isAo && (
-              <span className="px-2.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-extrabold uppercase tracking-wider font-mono-tabular">
+              <span className="px-2.5 py-0.5 rounded-[8px] bg-[#2861CE] text-white text-[11px] font-extrabold uppercase tracking-wider font-mono-tabular">
                 AO · Blue Winner
               </span>
             )}
             {!isAka && !isAo && (
-              <span className="px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[11px] font-extrabold uppercase tracking-wider font-mono-tabular">
+              <span className="px-2.5 py-0.5 rounded-[8px] bg-[#B9954D] text-white text-[11px] font-extrabold uppercase tracking-wider font-mono-tabular">
                 1st Place · Gold
               </span>
             )}
@@ -129,31 +129,31 @@ export function MatchWinnerModal({
 
           <h2
             id="match-winner-modal-title"
-            className="text-2xl sm:text-3xl font-black text-white tracking-tight"
+            className="text-2xl sm:text-3xl font-black text-[#27251F] dark:text-[#F5F2EB] tracking-tight"
           >
             {winner.winnerName}
           </h2>
           {winner.winnerDojo && (
-            <div className="text-sm font-medium text-slate-200/80 mt-0.5">
+            <div className="text-sm font-medium text-[#716D65] dark:text-[#A8A298] mt-0.5">
               {winner.winnerDojo}
             </div>
           )}
 
-          <div className="mt-4 pt-3 border-t border-white/10 flex flex-wrap items-center justify-center gap-3 text-xs">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-950/75 border border-white/15 text-amber-300 font-bold">
+          <div className="mt-4 pt-3 border-t border-[#E8E2D8] dark:border-[#22201D] flex flex-wrap items-center justify-center gap-3 text-xs">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] text-[#A7833D] dark:text-[#D4AF63] font-bold">
               <Award className="w-3.5 h-3.5" aria-hidden="true" />
               {winner.winReason}
             </span>
             {winner.scoreSummary && (
-              <span className="px-3 py-1 rounded-lg bg-slate-950/75 border border-white/15 text-white font-mono-tabular font-extrabold">
+              <span className="px-3 py-1 rounded-[8px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] text-[#27251F] dark:text-[#F5F2EB] font-mono-tabular font-extrabold">
                 {winner.scoreSummary}
               </span>
             )}
           </div>
         </div>
 
-        <div className="mt-4 rounded-xl bg-emerald-950/45 border border-emerald-500/50 px-4 py-3 flex items-center gap-2.5 text-xs text-emerald-200">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+        <div className="mt-4 rounded-[12px] bg-[#32835C]/10 border border-[#32835C]/25 px-4 py-3 flex items-center gap-2.5 text-xs text-[#32835C] dark:text-[#4BC489]">
+          <CheckCircle2 className="w-4 h-4 text-[#32835C] dark:text-[#4BC489] shrink-0" aria-hidden="true" />
           <span className="font-semibold">
             {winner.advancedToLabel || 'Brackets & standings automatically updated.'}
           </span>
@@ -167,9 +167,9 @@ export function MatchWinnerModal({
                 onClose();
                 onViewBrackets();
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#27251F] dark:text-[#F5F2EB] bg-[#FFFFFF] dark:bg-[#161616] hover:bg-[#F7F4ED] dark:hover:bg-[#1A1916] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] transition-colors"
             >
-              <GitBranch className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+              <GitBranch className="w-3.5 h-3.5 text-[#B9954D] dark:text-[#D9B76E]" aria-hidden="true" />
               View Updated Brackets
             </button>
           )}
@@ -181,7 +181,7 @@ export function MatchWinnerModal({
                 onClose();
                 onLoadNextBout(nextId);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-slate-950 bg-[#C6F36A] hover:bg-[#d5f88d] rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-[#B9954D] hover:bg-[#A7833D] rounded-[10px] transition-colors"
             >
               <Play className="w-3.5 h-3.5" aria-hidden="true" />
               {winner.nextPendingLabel ? `Next: ${winner.nextPendingLabel}` : 'Next Pending Bout'}
@@ -190,7 +190,7 @@ export function MatchWinnerModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+            className="px-4 py-2 text-xs font-bold text-white bg-[#27251F] dark:bg-[#B9954D] dark:text-[#0A0A0A] hover:bg-[#3A372F] dark:hover:bg-[#C9A45A] rounded-[10px] transition-colors"
           >
             Done
           </button>

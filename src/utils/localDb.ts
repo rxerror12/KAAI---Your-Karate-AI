@@ -101,3 +101,86 @@ export async function saveLocalSnapshot(
 
   return snapshot;
 }
+
+export interface LocalBackupMirror {
+  state: TournamentState;
+  lastUpdated: number;
+  pendingSync: boolean;
+  initialized: boolean;
+}
+
+export function getUserTournamentBackupKey(uid: string, tournamentId: string): string {
+  return `kaai_backup_${uid}_${tournamentId}`;
+}
+
+export function saveLocalBackupMirror(
+  uid: string,
+  tournamentId: string,
+  state: TournamentState,
+  pendingSync: boolean,
+  lastUpdated: number = Date.now(),
+): LocalBackupMirror | null {
+  if (typeof window === 'undefined' || !uid || !tournamentId) return null;
+  const mirror: LocalBackupMirror = {
+    state: {
+      ...state,
+      initialized: true,
+      lastUpdated,
+    },
+    lastUpdated,
+    pendingSync,
+    initialized: true,
+  };
+  try {
+    window.localStorage.setItem(
+      getUserTournamentBackupKey(uid, tournamentId),
+      JSON.stringify(mirror),
+    );
+    return mirror;
+  } catch (err) {
+    console.warn('[KAAI Local Backup] Failed to write localStorage mirror:', err);
+    return null;
+  }
+}
+
+export function loadLocalBackupMirror(
+  uid: string,
+  tournamentId: string,
+): LocalBackupMirror | null {
+  if (typeof window === 'undefined' || !uid || !tournamentId) return null;
+  try {
+    const raw = window.localStorage.getItem(getUserTournamentBackupKey(uid, tournamentId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalBackupMirror>;
+    if (!parsed || !parsed.state || typeof parsed.state !== 'object') return null;
+    const st = parsed.state as TournamentState;
+    if (
+      !Array.isArray(st.kataDivisions) ||
+      !Array.isArray(st.kumiteDivisions) ||
+      !Array.isArray(st.athletes) ||
+      !Array.isArray(st.brackets)
+    ) {
+      return null;
+    }
+    return {
+      state: st,
+      lastUpdated: typeof parsed.lastUpdated === 'number' ? parsed.lastUpdated : 0,
+      pendingSync: Boolean(parsed.pendingSync),
+      initialized: parsed.initialized !== false,
+    };
+  } catch (err) {
+    console.warn('[KAAI Local Backup] Failed to parse localStorage mirror:', err);
+    return null;
+  }
+}
+
+export function markLocalBackupMirrorSynced(
+  uid: string,
+  tournamentId: string,
+  syncedAt: number = Date.now(),
+): void {
+  const existing = loadLocalBackupMirror(uid, tournamentId);
+  if (!existing) return;
+  saveLocalBackupMirror(uid, tournamentId, existing.state, false, syncedAt);
+}
+

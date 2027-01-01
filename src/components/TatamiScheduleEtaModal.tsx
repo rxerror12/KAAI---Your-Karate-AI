@@ -170,38 +170,38 @@ export function TatamiScheduleEtaModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="eta-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#27251F]/40 dark:bg-black/80 backdrop-blur-[2px] p-4 overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-3xl rounded-2xl bg-[#0B1120] border border-slate-700/80 shadow-2xl overflow-hidden my-6"
+        className="relative w-full max-w-3xl rounded-[18px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] shadow-[0_24px_60px_rgba(39,37,31,0.16)] overflow-hidden my-6"
         onClick={(e) => e.stopPropagation()}
       >
         {/* HEADER */}
-        <div className="px-6 py-5 bg-[#0F172A] border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
+        <div className="px-6 py-5 bg-[#FFFDF9] dark:bg-[#111111] border-b border-[#E8E2D8] dark:border-[#22201D] flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center shrink-0">
-              <Clock className="w-5 h-5 text-amber-400" />
+            <div className="w-10 h-10 rounded-xl bg-[#F5F0E5] dark:bg-[#1C1810] border border-[#B9954D]/40 flex items-center justify-center shrink-0">
+              <Clock className="w-5 h-5 text-[#B9954D] dark:text-[#D9B76E]" />
             </div>
             <div>
-              <h2 id="eta-modal-title" className="text-lg font-extrabold text-white">
+              <h2 id="eta-modal-title" className="text-lg font-extrabold text-[#27251F] dark:text-[#F5F2EB]">
                 Tatami Schedule Pacing &amp; ETA Controls
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="text-xs text-[#716D65] dark:text-[#A8A298] mt-0.5">
                 Set bout pacing, match delays, breaks, or explicit start times — updates live on Spectator TV, Tatami Lobby, and Phone Companion.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1 p-0.5 bg-slate-900 border border-slate-800 rounded-lg text-xs">
+            <div className="flex items-center gap-1 p-0.5 bg-[#F1EDE4] dark:bg-[#0A0A0A] border border-[#E8E2D8] dark:border-[#22201D] rounded-[10px] text-xs">
               <button
                 type="button"
                 onClick={() => setRole('official')}
-                className={`px-2.5 py-1 rounded font-semibold transition-colors ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
                   role === 'official'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-[#2861CE] text-white shadow-sm'
+                    : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                 }`}
               >
                 Official
@@ -209,10 +209,10 @@ export function TatamiScheduleEtaModal({
               <button
                 type="button"
                 onClick={() => setRole('manager')}
-                className={`px-2.5 py-1 rounded font-semibold transition-colors ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
                   role === 'manager'
-                    ? 'bg-amber-500 text-slate-950 font-bold'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-[#B9954D] text-white font-bold shadow-sm'
+                    : 'text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                 }`}
               >
                 Tatami Manager
@@ -222,7 +222,7 @@ export function TatamiScheduleEtaModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors"
+              className="p-1.5 text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] hover:bg-[#F1EDE4] dark:hover:bg-[#1E1C18] rounded-lg transition-colors"
               aria-label="Close schedule settings"
             >
               <X className="w-5 h-5" />
@@ -230,7 +230,7 @@ export function TatamiScheduleEtaModal({
           </div>
         </div>
 
-        <div className="p-6 space-y-6 text-xs max-h-[80vh] overflow-y-auto">
+        <div className="p-6 space-y-6 text-xs max-h-[80vh] overflow-y-auto bg-[#F7F4ED]/50 dark:bg-[#0A0A0A]">
           {/* MAT SELECTOR TABS */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
             {mats.map((m) => {
@@ -241,10 +241,10 @@ export function TatamiScheduleEtaModal({
                   key={m}
                   type="button"
                   onClick={() => setSelectedMat(m)}
-                  className={`px-4 py-2 rounded-xl font-bold flex items-center gap-2 whitespace-nowrap transition-all border ${
+                  className={`px-4 py-2 rounded-[10px] font-bold flex items-center gap-2 whitespace-nowrap transition-all border ${
                     selectedMat === m
-                      ? 'bg-amber-400 border-amber-300 text-slate-950 shadow-lg shadow-amber-400/20'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:border-slate-700'
+                      ? 'bg-[#B9954D] border-[#B9954D] text-white shadow-sm'
+                      : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D] text-[#716D65] dark:text-[#A8A298] hover:border-[#D8D0C2] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                   }`}
                 >
                   <MapPin className="w-3.5 h-3.5" />
@@ -252,7 +252,7 @@ export function TatamiScheduleEtaModal({
                   {(hasDelay || hasBreak) && (
                     <span
                       className={`w-2 h-2 rounded-full ${
-                        hasBreak ? 'bg-rose-500' : 'bg-amber-500'
+                        hasBreak ? 'bg-[#C83E35]' : 'bg-[#C28A35]'
                       }`}
                     />
                   )}
@@ -264,15 +264,15 @@ export function TatamiScheduleEtaModal({
           {/* TOP CONTROLS: PACING & BUFFER/DELAY */}
           <div className="grid md:grid-cols-2 gap-5">
             {/* BOUT PACING */}
-            <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-4 space-y-3">
+            <div className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="font-extrabold text-sm text-white">Bout Pacing (Minutes)</div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="font-extrabold text-sm text-[#27251F] dark:text-[#F5F2EB]">Bout Pacing (Minutes)</div>
+                  <div className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                     Average time per bout including walking, bow-in &amp; review.
                   </div>
                 </div>
-                <span className="text-base font-extrabold font-mono-tabular text-amber-300">
+                <span className="text-base font-extrabold font-mono-tabular text-[#8A692B] dark:text-[#DFBE76]">
                   {currentPacing.toFixed(1)}m
                 </span>
               </div>
@@ -290,8 +290,8 @@ export function TatamiScheduleEtaModal({
                     onClick={() => handlePacingChange(item.val)}
                     className={`py-1.5 rounded-lg border font-mono-tabular font-bold transition-colors ${
                       currentPacing === item.val
-                        ? 'bg-blue-600 border-blue-500 text-white'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                        ? 'bg-[#2861CE] border-[#2861CE] text-white'
+                        : 'bg-[#FFFDF9] dark:bg-[#111111] border-[#D8D0C2] dark:border-[#302D28] text-[#716D65] dark:text-[#A8A298] hover:border-[#B9954D] hover:text-[#27251F] dark:hover:text-[#F5F2EB]'
                     }`}
                   >
                     {item.label}
@@ -307,27 +307,27 @@ export function TatamiScheduleEtaModal({
                   step={0.5}
                   value={currentPacing}
                   onChange={(e) => handlePacingChange(Number(e.target.value))}
-                  className="w-full accent-amber-400"
+                  className="w-full accent-[#B9954D]"
                 />
               </div>
             </div>
 
             {/* SCHEDULE DELAY / BUFFER */}
-            <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-4 space-y-3">
+            <div className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="font-extrabold text-sm text-white">Schedule Offset / Delay</div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="font-extrabold text-sm text-[#27251F] dark:text-[#F5F2EB]">Schedule Offset / Delay</div>
+                  <div className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                     Shift all remaining bouts forward or back in time.
                   </div>
                 </div>
                 <span
                   className={`text-base font-extrabold font-mono-tabular ${
                     currentDelay > 0
-                      ? 'text-rose-400'
+                      ? 'text-[#C83E35] dark:text-[#F26B61]'
                       : currentDelay < 0
-                        ? 'text-emerald-400'
-                        : 'text-slate-300'
+                        ? 'text-[#32835C] dark:text-[#4BC489]'
+                        : 'text-[#716D65] dark:text-[#A8A298]'
                   }`}
                 >
                   {currentDelay > 0 ? `+${currentDelay}m` : `${currentDelay}m`}
@@ -345,7 +345,7 @@ export function TatamiScheduleEtaModal({
                     key={item.label}
                     type="button"
                     onClick={() => handleDelayChange(item.val, item.isAbs)}
-                    className="py-1.5 rounded-lg border bg-slate-950 border-slate-800 font-mono-tabular font-bold text-slate-200 hover:border-slate-700 transition-colors"
+                    className="py-1.5 rounded-lg border bg-[#FFFDF9] dark:bg-[#111111] border-[#D8D0C2] dark:border-[#302D28] font-mono-tabular font-bold text-[#27251F] dark:text-[#F5F2EB] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] hover:border-[#B9954D] transition-colors"
                   >
                     {item.label}
                   </button>
@@ -356,21 +356,21 @@ export function TatamiScheduleEtaModal({
                 <button
                   type="button"
                   onClick={() => handleDelayChange(-5)}
-                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-[11px]"
+                  className="px-2.5 py-1 rounded-lg bg-[#F1EDE4] dark:bg-[#0A0A0A] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] text-[#27251F] dark:text-[#F5F2EB] font-semibold text-[11px]"
                 >
                   -5 min
                 </button>
                 <button
                   type="button"
                   onClick={() => handleDelayChange(5)}
-                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-[11px]"
+                  className="px-2.5 py-1 rounded-lg bg-[#F1EDE4] dark:bg-[#0A0A0A] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] text-[#27251F] dark:text-[#F5F2EB] font-semibold text-[11px]"
                 >
                   +5 min
                 </button>
                 <button
                   type="button"
                   onClick={() => handleDelayChange(0, true)}
-                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white font-semibold text-[11px] ml-auto"
+                  className="px-2.5 py-1 rounded-lg bg-[#F1EDE4] dark:bg-[#0A0A0A] hover:bg-[#EDE5D2] dark:hover:bg-[#2B2416] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] font-semibold text-[11px] ml-auto"
                 >
                   Reset Offset
                 </button>
@@ -379,16 +379,16 @@ export function TatamiScheduleEtaModal({
           </div>
 
           {/* MAT HOLD / BREAK NOTICE */}
-          <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-4 space-y-3">
+          <div className="rounded-2xl bg-[#FFFFFF] dark:bg-[#161616] border border-[#E8E2D8] dark:border-[#22201D] p-4 space-y-3 shadow-[0_1px_3px_rgba(39,37,31,0.04)]">
             <div className="flex items-center justify-between">
               <div>
-                <div className="font-extrabold text-sm text-white">Mat Hold / Break Announcement</div>
-                <div className="text-[11px] text-slate-400">
+                <div className="font-extrabold text-sm text-[#27251F] dark:text-[#F5F2EB]">Mat Hold / Break Announcement</div>
+                <div className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                   Broadcasts a prominent banner across Lobby TV and Spectator Phone Companion.
                 </div>
               </div>
               {currentBreak && (
-                <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300 font-bold text-[10px] uppercase">
+                <span className="px-2 py-0.5 rounded-lg bg-[#FCEEEC] dark:bg-[#241010] border border-[#C83E35]/35 text-[#C83E35] dark:text-[#F26B61] font-bold text-[10px] uppercase">
                   Active Notice
                 </span>
               )}
@@ -405,7 +405,7 @@ export function TatamiScheduleEtaModal({
                   key={text}
                   type="button"
                   onClick={() => handleBreakNoticeChange(text)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 hover:border-slate-700 text-[11px] text-slate-300"
+                  className="px-2.5 py-1 rounded-lg bg-[#FFFDF9] dark:bg-[#111111] border border-[#E8E2D8] dark:border-[#22201D] hover:border-[#B9954D] hover:bg-[#F5F0E5] dark:hover:bg-[#221D13] text-[11px] text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB] transition-colors"
                 >
                   {text}
                 </button>
@@ -414,7 +414,7 @@ export function TatamiScheduleEtaModal({
                 <button
                   type="button"
                   onClick={() => handleBreakNoticeChange('')}
-                  className="px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-800 text-rose-200 text-[11px] font-bold"
+                  className="px-2.5 py-1 rounded-lg bg-[#FCEEEC] dark:bg-[#241010] border border-[#C83E35]/40 text-[#C83E35] dark:text-[#F26B61] text-[11px] font-bold hover:bg-[#FADFD9]"
                 >
                   Clear Notice
                 </button>
@@ -426,7 +426,7 @@ export function TatamiScheduleEtaModal({
               value={currentBreak}
               onChange={(e) => handleBreakNoticeChange(e.target.value)}
               placeholder="Or type custom announcement for this mat..."
-              className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-amber-400"
+              className="w-full px-3 py-2 bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-[10px] text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
             />
           </div>
 
@@ -434,10 +434,10 @@ export function TatamiScheduleEtaModal({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <div className="font-extrabold text-sm text-white">
+                <div className="font-extrabold text-sm text-[#27251F] dark:text-[#F5F2EB]">
                   Live Queue &amp; Start Time Projections ({upcomingBoutsForMat.length} Bouts)
                 </div>
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-[#716D65] dark:text-[#A8A298]">
                   Each bout adjusts dynamically in real time. Officials can type a specific target time to lock a bout.
                 </div>
               </div>
@@ -445,7 +445,7 @@ export function TatamiScheduleEtaModal({
               <button
                 type="button"
                 onClick={handleResetAllForMat}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400 hover:text-white"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#716D65] dark:text-[#A8A298] hover:text-[#27251F] dark:hover:text-[#F5F2EB]"
               >
                 <RotateCcw className="w-3 h-3" />
                 Reset {selectedMat} Overrides
@@ -464,30 +464,30 @@ export function TatamiScheduleEtaModal({
                       key={bout.id}
                       className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
                         isNow
-                          ? 'bg-emerald-950/30 border-emerald-500/50'
+                          ? 'bg-[#EBF5F0] dark:bg-[#0E2118] border-[#32835C]/45'
                           : isDeck
-                            ? 'bg-amber-950/20 border-amber-500/40'
-                            : 'bg-slate-900/50 border-slate-800'
+                            ? 'bg-[#F5F0E5] dark:bg-[#1C1810] border-[#B9954D]/45'
+                            : 'bg-[#FFFFFF] dark:bg-[#161616] border-[#E8E2D8] dark:border-[#22201D]'
                       }`}
                     >
                       <div className="min-w-0 flex items-center gap-3">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-mono-tabular font-extrabold ${
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-mono-tabular font-extrabold ${
                             isNow
-                              ? 'bg-emerald-500 text-slate-950'
+                              ? 'bg-[#32835C] text-white'
                               : isDeck
-                                ? 'bg-amber-400 text-slate-950'
-                                : 'bg-slate-800 text-slate-300'
+                                ? 'bg-[#B9954D] text-white'
+                                : 'bg-[#F1EDE4] dark:bg-[#0A0A0A] text-[#716D65] dark:text-[#A8A298]'
                           }`}
                         >
                           {eta?.queueBadge ?? `Queued #${idx + 1}`}
                         </span>
 
                         <div>
-                          <div className="font-bold text-white text-xs truncate">
+                          <div className="font-bold text-[#27251F] dark:text-[#F5F2EB] text-xs truncate">
                             Bout #{bout.number} · {bout.aka?.name ?? 'AKA'} vs {bout.ao?.name ?? 'AO'}
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate">
+                          <div className="text-[11px] text-[#716D65] dark:text-[#A8A298] truncate">
                             {bracket.divisionName}
                           </div>
                         </div>
@@ -495,10 +495,10 @@ export function TatamiScheduleEtaModal({
 
                       <div className="flex items-center gap-3">
                         <div className="text-right">
-                          <div className="text-xs font-mono-tabular font-extrabold text-amber-300">
+                          <div className="text-xs font-mono-tabular font-extrabold text-[#8A692B] dark:text-[#DFBE76]">
                             {eta?.estimatedStartTimeStr ?? '--:--'}
                           </div>
-                          <div className="text-[10px] text-slate-400">
+                          <div className="text-[10px] text-[#716D65] dark:text-[#A8A298]">
                             {isNow
                               ? 'Running'
                               : eta?.minutesAway
@@ -513,14 +513,14 @@ export function TatamiScheduleEtaModal({
                             placeholder="Set ETA (e.g. 2:15 PM)"
                             value={scheduleConfig.customBoutEtas[bout.id] ?? ''}
                             onChange={(e) => handleBoutCustomEta(bout.id, e.target.value)}
-                            className="w-28 px-2 py-1 text-[11px] bg-slate-950 border border-slate-700 rounded text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-amber-400"
+                            className="w-28 px-2 py-1 text-[11px] bg-[#FFFFFF] dark:bg-[#161616] border border-[#D8D0C2] dark:border-[#302D28] rounded-lg text-[#27251F] dark:text-[#F5F2EB] placeholder:text-[#A09A90] dark:placeholder:text-[#6B665E] focus:outline-none focus:border-[#B9954D]"
                           />
                           {scheduleConfig.customBoutEtas[bout.id] && (
                             <button
                               type="button"
                               onClick={() => handleBoutCustomEta(bout.id, '')}
                               title="Clear manual ETA override"
-                              className="p-1 text-slate-400 hover:text-white"
+                              className="p-1 text-[#716D65] dark:text-[#A8A298] hover:text-[#C83E35]"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -532,7 +532,7 @@ export function TatamiScheduleEtaModal({
                 })}
               </div>
             ) : (
-              <div className="py-8 text-center text-slate-500 bg-slate-950/40 rounded-xl border border-slate-800/80">
+              <div className="py-8 text-center text-[#716D65] dark:text-[#A8A298] bg-[#FFFFFF] dark:bg-[#161616] rounded-xl border border-[#E8E2D8] dark:border-[#22201D]">
                 No active or queued 1v1 bouts currently assigned to {selectedMat}.
               </div>
             )}
@@ -540,16 +540,16 @@ export function TatamiScheduleEtaModal({
         </div>
 
         {/* FOOTER */}
-        <div className="px-6 py-4 bg-[#0F172A] border-t border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+        <div className="px-6 py-4 bg-[#FFFDF9] dark:bg-[#111111] border-t border-[#E8E2D8] dark:border-[#22201D] flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs text-[#716D65] dark:text-[#A8A298]">
+            <CheckCircle2 className="w-4 h-4 text-[#32835C] dark:text-[#4BC489]" />
             <span>Changes save instantly to live displays &amp; spectators.</span>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition-colors"
+            className="px-4 py-2 rounded-[10px] bg-[#B9954D] hover:bg-[#A7833D] text-white text-xs font-extrabold transition-colors"
           >
             Done
           </button>
